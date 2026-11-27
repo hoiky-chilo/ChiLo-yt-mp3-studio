@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+  <meta charset="UTF-8">
+  <title>ChiLo YT-MP3 Studio</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="header">
+    <div class="brand" data-i18n="sp_brand">🎛️ YT-MP3 微調工作台</div>
+    <div class="row">
+      <button id="btnLang" class="btn btn-xs">🌐 EN</button>
+      <span id="spBadge" class="badge badge-ok" data-i18n="checking">連線中...</span>
+    </div>
+  </div>
+
+  <!-- Video Selector / Current Tab -->
+  <div class="card">
+    <div class="row" style="margin-bottom:6px;">
+      <select id="cachedSelect">
+        <option value="">-- 跟隨目前 YouTube 分頁 --</option>
+      </select>
+      <button id="btnSyncTab" class="btn btn-xs" data-i18n="sp_sync">🔄 同步</button>
+      <button id="btnClearCache" class="btn btn-xs" style="color:#fca5a5;" data-i18n="sp_clear_cache">🧹 清快取</button>
+    </div>
+
+    <div id="videoHero" class="video-hero" style="display:none;">
+      <img id="heroThumb" class="video-thumb" src="" alt="cover">
+      <div style="flex:1; min-width:0;">
+        <div id="heroTitle" class="video-meta-title"></div>
+        <div id="heroSub" class="muted"></div>
+      </div>
+    </div>
+
+    <div id="notCachedBox" style="margin-top:8px; display:none;">
+      <div class="muted" style="margin-bottom:6px;" data-i18n="sp_not_cached">此影片尚未下載快取音軌。撳下面一鍵下載並直出先：</div>
+      <button id="btnInitialDownload" class="btn btn-primary btn-block" data-i18n="sp_init_dl">🎵 下載音軌並自動切歌直出 MP3</button>
+    </div>
+
+    <div id="spProgressWrap" class="progress-wrap">
+      <div class="progress-bar-bg">
+        <div id="spProgressFill" class="progress-bar-fill"></div>
+      </div>
+      <div id="spStatusMsg" class="status-msg"></div>
+    </div>
+  </div>
+
+  <!-- Main Workspace -->
+  <div id="workspace" style="display:none;">
+
+    <!-- 1. Timeline & AI Sliders -->
+    <div class="card">
+      <div class="card-title">
+        <span data-i18n="sp_tl_title">📊 聲音分佈時間軸（撳時間軸可跳播左邊 YouTube）</span>
+        <span id="strategyTag" class="muted"></span>
+      </div>
+
+      <div class="timeline-box">
+        <canvas id="timelineCanvas" width="640" height="88"></canvas>
+      </div>
+      <div class="legend">
+        <span><i class="dot" style="background:#10b981;"></i><span data-i18n="sp_leg_music">唱歌/音樂</span></span>
+        <span><i class="dot" style="background:#f59e0b;"></i><span data-i18n="sp_leg_speech">講嘢/講道/旁白</span></span>
+        <span><i class="dot" style="background:#475569;"></i><span data-i18n="sp_leg_sil">靜音/過場</span></span>
+        <span><i class="dot" style="background:#38bdf8;"></i><span data-i18n="sp_leg_sel">已選切歌範圍</span></span>
+      </div>
+
+      <details id="aiParamsPanel" open>
+        <summary style="cursor:pointer; font-weight:600; font-size:12px; color:#38bdf8; margin-bottom:8px;" data-i18n="sp_ai_summary">
+          ⚙️ 微調 AI 切歌參數（濾走講道 / 主持講嘢 / 排行榜）
+        </summary>
+
+        <div class="slider-row">
+          <div class="slider-head">
+            <span data-i18n="sp_sl_min">最短完整歌曲長度（低過此秒數當碎歌剔走）</span>
+            <strong id="valMinSong">75s</strong>
+          </div>
+          <input type="range" id="slMinSong" min="25" max="180" step="5" value="75">
+        </div>
+
+        <div class="slider-row">
+          <div class="slider-head">
+            <span data-i18n="sp_sl_sp">講嘢／旁白過濾門檻（愈細愈嚴格踢走講嘢）</span>
+            <strong id="valSpeech">0.36</strong>
+          </div>
+          <input type="range" id="slSpeech" min="0.18" max="0.60" step="0.02" value="0.36">
+        </div>
+
+        <div class="slider-row">
+          <div class="slider-head">
+            <span data-i18n="sp_sl_mus">音樂靈敏度門檻（愈細愈容易納入輕音樂前奏）</span>
+            <strong id="valMusic">0.26</strong>
+          </div>
+          <input type="range" id="slMusic" min="0.12" max="0.50" step="0.02" value="0.26">
+        </div>
+
+        <div class="slider-row">
+          <div class="slider-head">
+            <span data-i18n="sp_sl_merge">歌內換氣／間奏容忍合併秒數</span>
+            <strong id="valMerge">3.8s</strong>
+          </div>
+          <input type="range" id="slMerge" min="1.0" max="10.0" step="0.5" value="3.8">
+        </div>
+
+        <div class="grid-2" style="margin-bottom:8px;">
+          <div class="slider-row" style="margin-bottom:0;">
+            <div class="slider-head"><span data-i18n="sp_sl_pad_s">歌頭緩衝</span><strong id="valPadStart">1.2s</strong></div>
+            <input type="range" id="slPadStart" min="0" max="5.0" step="0.2" value="1.2">
+          </div>
+          <div class="slider-row" style="margin-bottom:0;">
+            <div class="slider-head"><span data-i18n="sp_sl_pad_e">歌尾緩衝</span><strong id="valPadEnd">1.8s</strong></div>
+            <input type="range" id="slPadEnd" min="0" max="6.0" step="0.2" value="1.8">
+          </div>
+        </div>
+
+        <div style="margin-bottom:8px;">
+          <label class="check-inline" style="margin:0;">
+            <input type="checkbox" id="chkRequireVocals" checked> <span data-i18n="sp_chk_vocals">自動排除純音樂／無主唱段落（如奉獻音樂、過場伴奏）</span>
+          </label>
+        </div>
+
+        <div class="row" style="flex-wrap:wrap;">
+          <button id="btnRecomputeAI" class="btn btn-blue" style="flex:1;" data-i18n="sp_btn_reai">🔄 按新參數重算切歌點</button>
+          <button id="btnScanOCR" class="btn" style="border-color:#10b981; color:#34d399;" data-i18n="sp_btn_ocr">🔍 讀畫面歌名/版權</button>
+          <button id="btnUseChapters" class="btn" data-i18n="sp_btn_ch">📑 原片章節</button>
+          <button id="btnUseSingle" class="btn" data-i18n="sp_btn_single">1️⃣ 整段</button>
+        </div>
+      </details>
+
+      <details style="margin-top:8px;">
+        <summary style="cursor:pointer; font-size:12px; color:#cbd5e1;" data-i18n="sp_ts_summary">📋 貼上網友留言區歌單時間表解析</summary>
+        <div style="margin-top:6px;">
+          <textarea id="customTsText" rows="4" placeholder="02:15 Song 1&#10;06:48 Artist - Song 2"></textarea>
+          <div class="row" style="margin-top:5px;">
+            <button id="btnGrabSelection" class="btn btn-xs" data-i18n="sp_grab_sel">🖍️ 捉 YouTube 頁面反白文字</button>
+            <button id="btnParseTs" class="btn btn-xs btn-blue" style="margin-left:auto;" data-i18n="sp_parse_ts">✨ 解析成切歌清單</button>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <!-- 2. Album Metadata & Output Settings -->
+    <div class="card">
+      <div class="card-title" data-i18n="sp_id3_title">🏷️ ID3 Tag 共用資訊與輸出設定（自動鑲嵌正方形封面）</div>
+      <div class="grid-3" style="margin-bottom:7px;">
+        <div>
+          <label data-i18n="sp_lbl_artist">預設歌手 (Artist)</label>
+          <input type="text" id="metaArtist">
+        </div>
+        <div>
+          <label data-i18n="sp_lbl_album">專輯 / 崇拜 / 節目名 (Album)</label>
+          <input type="text" id="metaAlbum">
+        </div>
+        <div>
+          <label data-i18n="sp_lbl_year">年份</label>
+          <input type="text" id="metaYear">
+        </div>
+      </div>
+
+      <label data-i18n="out_dir_label">目標資料夾</label>
+      <div class="row" style="margin-bottom:7px;">
+        <input type="text" id="spOutputDir">
+        <button id="spBtnPickDir" class="btn btn-xs" data-i18n="pick_btn">📂 揀</button>
+        <button id="spBtnOpenDir" class="btn btn-xs" data-i18n="open_dir_full">📁 開資料夾</button>
+      </div>
+
+      <div class="row" style="justify-content:space-between; flex-wrap:wrap; gap:8px;">
+        <select id="spQuality" style="width:140px;">
+          <option value="320k">320 kbps</option>
+          <option value="V0">V0 (VBR)</option>
+          <option value="256k">256 kbps</option>
+          <option value="192k">192 kbps</option>
+          <option value="128k">128 kbps</option>
+        </select>
+        <label class="check-inline" style="margin:0;">
+          <input type="checkbox" id="chkSubfolder" checked> <span data-i18n="sp_chk_sub">多首歌自動建子資料夾</span>
+        </label>
+        <label class="check-inline" style="margin:0;">
+          <input type="checkbox" id="chkFade" checked> <span data-i18n="sp_chk_fade">切口微淡入淡出防爆音</span>
+        </label>
+      </div>
+    </div>
+
+    <!-- 3. Tracklist Fine-Tuning -->
+    <div class="card">
+      <div class="card-title">
+        <span id="segHeadText">✂️ 分段歌單精修</span>
+        <div class="row">
+          <button id="btnAddSeg" class="btn btn-xs" data-i18n="sp_add_seg">➕ 加一段</button>
+          <button id="btnCheckAll" class="btn btn-xs" data-i18n="sp_chk_all">全選</button>
+        </div>
+      </div>
+      <div class="muted" style="margin-bottom:6px;" data-i18n="sp_seg_tip">
+        貼士：撳 ▶頭 跳聽開頭；撳 ▶尾 自動跳去結尾前 3 秒試聽收尾；睇緊畫面啱位撳 📍 即套用目前秒數。
+      </div>
+
+      <div id="trackList" class="track-list"></div>
+    </div>
+
+    <!-- Sticky Action Footer -->
+    <div class="sticky-footer">
+      <button id="btnReexport" class="btn btn-primary btn-block" data-i18n="sp_reexport">⚡ 免重載極速重新輸出 MP3（替換舊檔）</button>
+      <div class="row" style="margin-top:6px;">
+        <button id="btnOpenActualDir" class="btn" style="flex:1;" data-i18n="sp_open_actual">📂 打開成品資料夾</button>
+        <button id="btnDownloadZip" class="btn" style="flex:1;" data-i18n="sp_dl_zip">⬇️ 瀏覽器下載 (.mp3/.zip)</button>
+      </div>
+      <div id="reexportMsg" class="status-msg" style="margin-top:5px; text-align:center;"></div>
+    </div>
+  </div>
+
+  <script src="i18n.js"></script>
+  <script src="sidepanel.js"></script>
+</body>
+</html>

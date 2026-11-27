@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#0f172a">
+  <title>ChiLo YT-MP3 Studio</title>
+  <style>
+    :root {
+      --bg: #0f172a; --card: #1e293b; --border: #334155;
+      --text: #f8fafc; --muted: #94a3b8; --accent: #10b981; --blue: #0284c7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 16px 12px 40px; background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft JhengHei", sans-serif;
+    }
+    .container { max-width: 780px; margin: 0 auto; }
+    .sub { color: var(--muted); font-size: 13px; margin-bottom: 14px; }
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 12px; padding: 14px; margin-bottom: 12px;
+    }
+    label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
+    input[type="text"], select {
+      width: 100%; background: #0b1220; color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-size: 14px;
+    }
+    .row { display: flex; gap: 8px; align-items: center; }
+    .grid-opts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+    .btn {
+      border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px;
+      background: #263349; color: #fff; font-weight: 600; cursor: pointer; font-size: 13.5px;
+      white-space: nowrap; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    }
+    .btn:active { opacity: 0.85; }
+    .btn-primary { background: var(--accent); border-color: #059669; width: 100%; padding: 12px; font-size: 15px; margin-top: 10px; }
+    .btn-blue { background: var(--blue); border-color: #0369a1; }
+    .bar-bg { height: 8px; background: #0b1220; border-radius: 99px; overflow: hidden; margin: 12px 0 6px; }
+    .bar-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #10b981, #38bdf8); transition: width 0.25s; }
+    canvas { width: 100%; height: 52px; background: #0b1220; border-radius: 8px; border: 1px solid var(--border); margin-top: 6px; }
+    .dl-item {
+      background: #131d31; border: 1px solid var(--border); border-radius: 9px;
+      padding: 10px; margin-bottom: 8px;
+    }
+    .dl-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
+    .dl-name { font-weight: 600; font-size: 13.5px; word-break: break-word; }
+    audio { width: 100%; height: 34px; margin-top: 4px; }
+    .seg-card {
+      background: #131d31; border: 1px solid var(--border); border-radius: 8px; padding: 8px; margin-bottom: 7px;
+    }
+    .seg-times { display: grid; grid-template-columns: 28px 1fr 1fr 34px; gap: 6px; align-items: center; margin-bottom: 6px; }
+    .seg-meta { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 6px; }
+    @media (max-width: 560px) {
+      .pc-only { display: none !important; }
+      .seg-meta { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="row" style="justify-content:space-between; margin-bottom:4px;">
+      <h1 style="margin:0; font-size:20px;">🎵 ChiLo YT-MP3 Studio</h1>
+      <div class="row">
+        <button class="btn" id="btnLang" style="padding:6px 10px; font-size:12px;">🌐 EN</button>
+        <button class="btn" id="btnClearCache" style="padding:6px 10px; font-size:12px; color:#fca5a5;">🧹 <span data-w="clear">清快取</span> (<span id="cacheMb">0</span>MB)</button>
+      </div>
+    </div>
+    <div class="sub" data-w="sub">支援電腦及手機遙距轉檔、自動踢走講道／主持講嘢／純音樂、畫面歌名辨識、逐首試聽同直拉 MP3。</div>
+
+    <div class="card">
+      <label data-w="url_lbl">YouTube 影片網址</label>
+      <div class="row">
+        <input type="text" id="url" placeholder="https://www.youtube.com/watch?v=...">
+        <button class="btn" id="btnPaste" data-w="paste">📋 貼上</button>
+      </div>
+
+      <div class="grid-opts">
+        <div>
+          <label data-w="q_lbl">MP3 音質</label>
+          <select id="quality">
+            <option value="320k">320 kbps</option>
+            <option value="V0">V0 (VBR)</option>
+            <option value="256k">256 kbps</option>
+            <option value="192k">192 kbps</option>
+            <option value="128k">128 kbps</option>
+          </select>
+        </div>
+        <div>
+          <label data-w="sm_lbl">分段剪輯模式</label>
+          <select id="splitMode">
+            <option value="auto" data-w="sm_auto">智能切歌 (章節 / AI)</option>
+            <option value="single" data-w="sm_single">整段單一 MP3</option>
+            <option value="ai" data-w="sm_ai">強制 AI 認歌濾講嘢</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="pc-only" style="margin-top:10px;">
+        <label data-w="dir_lbl">本機儲存資料夾（同時自動存一份喺主機）</label>
+        <div class="row">
+          <input type="text" id="outDir">
+          <button class="btn" id="btnPick" data-w="pick">📂 揀</button>
+          <button class="btn" id="btnOpen" data-w="open">📁 開</button>
+        </div>
+      </div>
+
+      <button class="btn btn-primary" id="btnGo" data-w="go">🎵 一鍵直出 MP3</button>
+
+      <div id="progBox" style="display:none;">
+        <div class="bar-bg"><div class="bar-fill" id="barFill"></div></div>
+        <div id="msg" style="font-size:13px; color:#cbd5e1;"></div>
+      </div>
+    </div>
+
+    <div class="card" id="resultCard" style="display:none;">
+      <div class="row" style="justify-content:space-between; flex-wrap:wrap; margin-bottom:10px;">
+        <strong id="resTitle">✅ MP3</strong>
+        <button class="btn btn-blue" id="btnZip" data-w="zip">📦 全部打包下載 (.zip)</button>
+      </div>
+      <div id="dlList"></div>
+    </div>
+
+    <div class="card" id="editorCard" style="display:none;">
+      <details>
+        <summary style="cursor:pointer; font-weight:700; font-size:14px; color:#38bdf8;" data-w="ed_sum">
+          🎛️ 切歌點或歌名想執？點此展開微調（1 秒免重載重切）
+        </summary>
+        <canvas id="tlCanvas" width="720" height="56"></canvas>
+        <div class="grid-opts" style="margin-bottom:10px;">
+          <div>
+            <label><span data-w="min_s">最短歌曲秒數</span>: <strong id="vMin">75</strong>s</label>
+            <input type="range" id="sMin" min="25" max="180" step="5" value="75" style="width:100%;">
+          </div>
+          <div>
+            <label><span data-w="sp_th">講嘢過濾門檻</span>: <strong id="vSp">0.36</strong></label>
+            <input type="range" id="sSp" min="0.18" max="0.60" step="0.02" value="0.36" style="width:100%;">
+          </div>
+        </div>
+        <div class="row" style="margin-bottom:10px; flex-wrap:wrap;">
+          <button class="btn btn-blue" id="btnReAI" style="flex:1;" data-w="re_ai">🔄 按新參數重算切歌點</button>
+          <button class="btn" id="btnScanOCR" style="border-color:#10b981; color:#34d399;" data-w="ocr">🔍 讀畫面歌名/版權</button>
+        </div>
+        <div id="segList"></div>
+        <button class="btn btn-primary" id="btnReexport" data-w="reexport">⚡ 免重載極速重新輸出 MP3</button>
+      </details>
+    </div>
+  </div>
+
+  <script>
+    const WDICT = {
+      zh: {
+        lang_btn: "🌐 EN", clear: "清快取",
+        sub: "支援電腦及手機遙距轉檔、自動踢走講道／主持講嘢／純音樂、畫面歌名辨識、逐首試聽同直拉 MP3。",
+        url_lbl: "YouTube 影片網址", paste: "📋 貼上", q_lbl: "MP3 音質", sm_lbl: "分段剪輯模式",
+        sm_auto: "智能切歌 (章節 / AI)", sm_single: "整段單一 MP3", sm_ai: "強制 AI 認歌濾講嘢",
+        dir_lbl: "本機儲存資料夾（同時自動存一份喺主機）", pick: "📂 揀", open: "📁 開",
+        go: "🎵 一鍵直出 MP3", zip: "📦 全部打包下載 (.zip)", save_phone: "⬇️ 存落裝置",
+        ed_sum: "🎛️ 切歌點或歌名想執？點此展開微調（1 秒免重載重切）",
+        min_s: "最短歌曲秒數", sp_th: "講嘢過濾門檻", re_ai: "🔄 按新參數重算切歌點",
+        ocr: "🔍 讀畫面歌名/版權", reexport: "⚡ 免重載極速重新輸出 MP3",
+        done_n: "✅ 已完成 {n} 首 MP3", confirm_clear: "確定清空本機快取釋放空間？",
+        ph_t: "歌曲名稱 (Title)", ph_a: "歌手 (Artist)", ph_al: "專輯 (Album)", ph_c: "曲、詞 (Composer)", ph_p: "版權 (Copyright)"
+      },
+      en: {
+        lang_btn: "🌐 繁", clear: "Clear",
+        sub: "Desktop & mobile YouTube to MP3 studio: auto-skips sermons/MC/instrumental BGM, reads screen song titles, preview & download.",
+        url_lbl: "YouTube Video URL", paste: "📋 Paste", q_lbl: "MP3 Quality", sm_lbl: "Split Mode",
+        sm_auto: "Smart Split (Chapters / AI)", sm_single: "Full Video (Single MP3)", sm_ai: "Force AI Song Split",
+        dir_lbl: "Host Save Folder (also saved locally on PC)", pick: "📂 Browse", open: "📁 Open",
+        go: "🎵 1-Click Direct MP3", zip: "📦 Download All (.zip)", save_phone: "⬇️ Download",
+        ed_sum: "🎛️ Fine-Tune Cuts or Song Titles (1s Instant Re-Export)",
+        min_s: "Min Song Sec", sp_th: "Speech Filter", re_ai: "🔄 Recompute Cuts",
+        ocr: "🔍 Read Screen Titles", reexport: "⚡ Instant Re-Export MP3s",
+        done_n: "✅ Completed {n} MP3(s)", confirm_clear: "Clear all cached audio files?",
+        ph_t: "Song Title", ph_a: "Artist / Ministry", ph_al: "Album", ph_c: "Composer / Lyricist", ph_p: "Copyright"
+      }
+    };
+    let wLang = localStorage.getItem("ytmp3_lang") || ((navigator.language||"").toLowerCase().startsWith("zh") ? "zh" : "en");
+    let curState = null;
+    const $ = (id) => document.getElementById(id);
+    const wt = (k) => (WDICT[wLang] || WDICT.zh)[k] || k;
+
+    function applyWebLang() {
+      $("btnLang").textContent = wt("lang_btn");
+      document.querySelectorAll("[data-w]").forEach((el) => { el.textContent = wt(el.getAttribute("data-w")); });
+      if (curState) showState(curState);
+    }
+    $("btnLang").onclick = () => {
+      wLang = wLang === "zh" ? "en" : "zh";
+      localStorage.setItem("ytmp3_lang", wLang);
+      applyWebLang();
+    };
+
+    const fmt = (sec) => {
+      sec = Math.max(0, Number(sec)||0);
+      const m = Math.floor(sec/60), s = (sec%60).toFixed(1).padStart(4,"0");
+      return `${String(m).padStart(2,"0")}:${s}`;
+    };
+    const parseT = (v) => {
+      const p = String(v).trim().split(":").map(Number);
+      if (p.length===3) return p[0]*3600+p[1]*60+p[2];
+      if (p.length===2) return p[0]*60+p[1];
+      return Number(v)||0;
+    };
+
+    async function api(path, method="GET", body) {
+      const r = await fetch(path, { method, headers:{"Content-Type":"application/json"}, body: body?JSON.stringify(body):undefined });
+      return r.json();
+    }
+
+    (async () => {
+      applyWebLang();
+      const st = await api("/api/status");
+      if (st.ok) {
+        $("outDir").value = st.settings.output_dir || "";
+        $("quality").value = st.settings.quality || "320k";
+        $("splitMode").value = st.settings.split_mode || "auto";
+        $("cacheMb").textContent = st.cache_size_mb || 0;
+      }
+      const q = new URLSearchParams(location.search);
+      if (q.get("url")) {
+        const rawShared = q.get("url");
+        const mUrl = rawShared.match(/https?:\/\/[^\s<>"']+/);
+        $("url").value = mUrl ? mUrl[0] : rawShared.trim();
+        if (q.get("auto") === "1") setTimeout(() => $("btnGo").click(), 150);
+      }
+    })();
+
+    $("btnPaste").onclick = async () => {
+      try {
+        const txt = await navigator.clipboard.readText();
+        if (txt) $("url").value = txt.trim();
+      } catch { $("url").focus(); }
+    };
+
+    ["sMin","sSp"].forEach((id) => {
+      $(id).addEventListener("input", () => {
+        $("vMin").textContent = $("sMin").value;
+        $("vSp").textContent = $("sSp").value;
+      });
+    });
+
+    $("btnPick").onclick = async () => {
+      const r = await api("/api/pick-folder", "POST", {});
+      if (r.ok && !r.cancelled) $("outDir").value = r.output_dir;
+    };
+    $("btnOpen").onclick = () => api("/api/open-folder", "POST", { path: curState?.actual_output_dir || $("outDir").value });
+
+    $("btnGo").onclick = async () => {
+      const url = $("url").value.trim();
+      if (!url) return;
+      $("btnGo").disabled = true;
+      $("progBox").style.display = "block";
+      $("barFill").style.width = "5%";
+      $("msg").textContent = "...";
+      const r = await api("/api/one-click", "POST", {
+        url, output_dir: $("outDir").value || undefined, quality: $("quality").value, split_mode: $("splitMode").value
+      });
+      if (!r.ok) {
+        $("btnGo").disabled = false;
+        return ($("msg").textContent = "❌ " + r.error);
+      }
+      const timer = setInterval(async () => {
+        const jr = await api("/api/jobs/" + r.job_id);
+        if (!jr.ok) return;
+        $("barFill").style.width = Math.max(5, jr.job.progress) + "%";
+        $("msg").textContent = jr.job.message;
+        if (jr.job.status === "done") {
+          clearInterval(timer);
+          $("btnGo").disabled = false;
+          showState(jr.job.result);
+        } else if (jr.job.status === "error") {
+          clearInterval(timer);
+          $("btnGo").disabled = false;
+        }
+      }, 750);
+    };
+
+    function showState(st) {
+      curState = st;
+      $("resultCard").style.display = "block";
+      $("editorCard").style.display = "block";
+
+      const files = st.exported_files || [];
+      $("resTitle").textContent = wt("done_n").replace("{n}", files.length);
+      const dlList = $("dlList");
+      dlList.innerHTML = "";
+      const cacheBust = Date.now();
+
+      files.forEach((fullPath, idx) => {
+        const fname = fullPath.split(/[\\/]/).pop();
+        const streamUrl = `/api/track-file/${encodeURIComponent(st.video_id)}/${idx}?t=${cacheBust}`;
+        const dlUrl = `/api/track-file/${encodeURIComponent(st.video_id)}/${idx}?dl=1&t=${cacheBust}`;
+        const item = document.createElement("div");
+        item.className = "dl-item";
+        item.innerHTML = `
+          <div class="dl-head">
+            <span class="dl-name">🎵 ${fname}</span>
+            <a class="btn btn-blue" href="${dlUrl}" download>${wt("save_phone")}</a>
+          </div>
+          <audio controls preload="none" src="${streamUrl}"></audio>
+        `;
+        dlList.appendChild(item);
+      });
+
+      const cv = $("tlCanvas"), c = cv.getContext("2d");
+      c.fillStyle = "#0b1220"; c.fillRect(0,0,cv.width,cv.height);
+      const tl = st.timeline || [];
+      tl.forEach((b, i) => {
+        c.fillStyle = b.k==="m" ? "#10b981" : (b.k==="s" ? "#f59e0b" : "#334155");
+        const bw = cv.width / tl.length, bh = (b.k==="m"?Math.max(0.4,b.m):0.35)*48;
+        c.fillRect(i*bw, cv.height-bh, Math.max(1.5,bw), bh);
+      });
+
+      const list = $("segList"); list.innerHTML = "";
+      st.segments.forEach((s, idx) => {
+        const albumVal = s.album !== undefined ? s.album : (st.meta?.album || st.meta?.title || "");
+        const card = document.createElement("div");
+        card.className = "seg-card";
+        card.innerHTML = `
+          <div class="seg-times">
+            <input type="checkbox" ${s.enabled?"checked":""}>
+            <input type="text" value="${fmt(s.start)}">
+            <input type="text" value="${fmt(s.end)}">
+            <button class="btn" style="padding:6px;">✕</button>
+          </div>
+          <div class="seg-meta" style="margin-bottom:5px;">
+            <input type="text" value="${(s.title||"").replace(/"/g,"&quot;")}" placeholder="${wt("ph_t")}">
+            <input type="text" value="${(s.artist||"").replace(/"/g,"&quot;")}" placeholder="${wt("ph_a")}">
+            <input type="text" value="${(albumVal||"").replace(/"/g,"&quot;")}" placeholder="${wt("ph_al")}">
+          </div>
+          <div class="grid-opts" style="margin-top:0;">
+            <input type="text" value="${(s.composer||"").replace(/"/g,"&quot;")}" placeholder="${wt("ph_c")}">
+            <input type="text" value="${(s.copyright||"").replace(/"/g,"&quot;")}" placeholder="${wt("ph_p")}">
+          </div>
+        `;
+        const ins = card.querySelectorAll("input");
+        ins[0].onchange = (e) => s.enabled = e.target.checked;
+        ins[1].onchange = (e) => s.start = parseT(e.target.value);
+        ins[2].onchange = (e) => s.end = parseT(e.target.value);
+        ins[3].oninput = (e) => s.title = e.target.value;
+        ins[4].oninput = (e) => s.artist = e.target.value;
+        ins[5].oninput = (e) => s.album = e.target.value;
+        ins[6].oninput = (e) => s.composer = e.target.value;
+        ins[7].oninput = (e) => s.copyright = e.target.value;
+        card.querySelector("button").onclick = () => { st.segments.splice(idx,1); showState(st); };
+        list.appendChild(card);
+      });
+    }
+
+    $("btnReAI").onclick = async () => {
+      if (!curState) return;
+      const r = await api("/api/recompute", "POST", {
+        video_id: curState.video_id, mode: "ai",
+        split_params: { min_song_sec: Number($("sMin").value), speech_thresh: Number($("sSp").value) }
+      });
+      if (r.ok) showState(r.state);
+    };
+
+    $("btnScanOCR").onclick = async () => {
+      if (!curState) return;
+      $("btnScanOCR").disabled = true;
+      const r = await api("/api/recompute", "POST", {
+        video_id: curState.video_id, mode: "ocr", segments: curState.segments
+      });
+      $("btnScanOCR").disabled = false;
+      if (r.ok) showState(r.state);
+    };
+
+    $("btnReexport").onclick = async () => {
+      if (!curState) return;
+      $("btnReexport").disabled = true;
+      const r = await api("/api/reexport", "POST", {
+        video_id: curState.video_id, segments: curState.segments, quality: $("quality").value, output_dir: $("outDir").value || undefined
+      });
+      $("btnReexport").disabled = false;
+      if (r.ok) { showState(r.state); $("msg").textContent = "✅ " + r.message; }
+    };
+
+    $("btnZip").onclick = () => curState && window.open("/api/download-zip/" + curState.video_id, "_blank");
+    $("btnClearCache").onclick = async () => {
+      if (!confirm(wt("confirm_clear"))) return;
+      const r = await api("/api/clear-cache", "POST", {});
+      if (r.ok) { $("cacheMb").textContent = "0"; }
+    };
+  </script>
+</body>
+</html>

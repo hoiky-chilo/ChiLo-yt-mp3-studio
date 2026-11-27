@@ -1,0 +1,47 @@
+{
+  "manifest_version": 3,
+  "name": "ChiLo YT-MP3 Studio — One-Click & Smart Song Splitter",
+  "version": "1.2.0",
+  "description": "One-click YouTube to MP3 with ID3 & cover art, AI song splitting (skips sermons/MC/countdowns), on-screen song OCR, and 1s re-cut.",
+  "permissions": [
+    "tabs",
+    "storage",
+    "sidePanel"
+  ],
+  "host_permissions": [
+    "https://www.youtube.com/*",
+    "https://music.youtube.com/*",
+    "http://127.0.0.1:8788/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "ChiLo YT-MP3 Studio",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.youtube.com/*",
+        "https://music.youtube.com/*"
+      ],
+      "css": ["content.css"],
+      "js": ["i18n.js", "content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

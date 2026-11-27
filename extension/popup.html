@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+  <meta charset="UTF-8">
+  <title>ChiLo YT-MP3 Studio</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body class="popup-body">
+  <div class="header">
+    <div class="brand">🎵 YT-MP3 Studio</div>
+    <div class="row">
+      <button id="btnLang" class="btn btn-xs">🌐 EN</button>
+      <span id="backendBadge" class="badge badge-err" data-i18n="checking">檢查連線中...</span>
+    </div>
+  </div>
+
+  <div id="offlineNotice" class="card" style="display:none; border-color:#ef4444;">
+    <div style="color:#fca5a5; font-weight:600; margin-bottom:4px;" data-i18n="offline_title">⚠️ 本機背景引擎未啟動</div>
+    <div class="muted" data-i18n="offline_desc">請雙擊執行資料夾內嘅 start-backend.bat（或無視窗版 start-hidden.vbs），首次使用請行 setup.bat。</div>
+  </div>
+
+  <div class="card">
+    <label for="urlInput" data-i18n="url_label">YouTube 影片網址（自動讀取當前分頁）</label>
+    <input type="text" id="urlInput" placeholder="https://www.youtube.com/watch?v=...">
+    <div id="tabTitle" class="muted" style="margin-top:4px;"></div>
+  </div>
+
+  <div class="card">
+    <label for="outputDir" data-i18n="out_dir_label">下載目標資料夾</label>
+    <div class="row" style="margin-bottom:8px;">
+      <input type="text" id="outputDir" placeholder="C:\Users\...\Music\YT-MP3">
+      <button id="btnPickDir" class="btn" data-i18n="pick_btn">📂 揀</button>
+      <button id="btnOpenDir" class="btn" data-i18n="open_btn">📁 開</button>
+    </div>
+
+    <div class="grid-2">
+      <div>
+        <label for="qualitySelect" data-i18n="quality_label">MP3 音質</label>
+        <select id="qualitySelect">
+          <option value="320k" data-i18n="q_320">320 kbps (最高音質)</option>
+          <option value="V0" data-i18n="q_v0">V0 VBR (動態高質)</option>
+          <option value="256k" data-i18n="q_256">256 kbps</option>
+          <option value="192k" data-i18n="q_192">192 kbps (平衡)</option>
+          <option value="128k" data-i18n="q_128">128 kbps (細檔)</option>
+        </select>
+      </div>
+      <div>
+        <label for="splitModeSelect" data-i18n="split_mode_label">分段剪輯模式</label>
+        <select id="splitModeSelect">
+          <option value="auto" data-i18n="sm_auto">智能切歌 (章節 / AI濾講嘢)</option>
+          <option value="single" data-i18n="sm_single">唔切歌 (整段單一 MP3)</option>
+          <option value="ai" data-i18n="sm_ai">強制 AI 認歌 (濾講嘢/純音樂)</option>
+        </select>
+      </div>
+    </div>
+  </div>
+
+  <button id="btnOneClick" class="btn btn-primary btn-block" data-i18n="one_click_btn">🎵 一鍵直出 MP3</button>
+
+  <div id="progressWrap" class="progress-wrap card" style="margin-top:8px; margin-bottom:0;">
+    <div class="progress-bar-bg">
+      <div id="progressFill" class="progress-bar-fill"></div>
+    </div>
+    <div id="statusMsg" class="status-msg" data-i18n="preparing">準備中...</div>
+  </div>
+
+  <div class="row" style="margin-top:8px;">
+    <button id="btnOpenSidePanel" class="btn btn-blue" style="flex:1;" data-i18n="open_sp_btn">🎛️ 開右側邊欄（微調切點 / 1秒重切）</button>
+  </div>
+
+  <script src="i18n.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

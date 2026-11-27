@@ -1,0 +1,63 @@
+.ytmp3-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 8px;
+  vertical-align: middle;
+  font-family: "Segoe UI", Roboto, "Microsoft JhengHei", sans-serif;
+  z-index: 20;
+}
+
+.ytmp3-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 18px;
+  border: none;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.16s ease, transform 0.1s ease, opacity 0.16s ease;
+  white-space: nowrap;
+  line-height: 1;
+}
+
+.ytmp3-btn:active {
+  transform: scale(0.97);
+}
+
+.ytmp3-btn-primary {
+  background: linear-gradient(135deg, #10b981, #059669);
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(16, 185, 129, 0.28);
+}
+
+.ytmp3-btn-primary:hover {
+  background: linear-gradient(135deg, #059669, #047857);
+}
+
+.ytmp3-btn-primary.is-running {
+  background: linear-gradient(135deg, #0284c7, #0369a1);
+  cursor: wait;
+}
+
+.ytmp3-btn-primary.is-error {
+  background: linear-gradient(135deg, #dc2626, #b91c1c);
+}
+
+.ytmp3-btn-secondary {
+  background: rgba(128, 128, 128, 0.18);
+  color: var(--yt-spec-text-primary, #f1f1f1);
+  border: 1px solid rgba(128, 128, 128, 0.28);
+}
+
+html:not([dark]) .ytmp3-btn-secondary {
+  color: #0f0f0f;
+  background: rgba(0, 0, 0, 0.06);
+}
+
+.ytmp3-btn-secondary:hover {
+  background: rgba(128, 128, 128, 0.28);
+}
