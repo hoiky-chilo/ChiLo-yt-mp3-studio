@@ -129,7 +129,8 @@ def _run_ocr(path: str | Path) -> list[tuple[Any, str, float]]:
     """Run OCR on an image and normalise either engine to [(box_points, text, score), ...]."""
     engine, _ = _get_ocr_and_cc()
     if _ocr_kind == "v5":
-        res = engine(str(path))
+        # Pass the stage switches explicitly: rapidocr remembers use_det/use_rec from the previous call
+        res = engine(str(path), use_det=True, use_cls=False, use_rec=True)
         txts = getattr(res, "txts", None)
         boxes = getattr(res, "boxes", None)
         scores = getattr(res, "scores", None)
@@ -138,6 +139,76 @@ def _run_ocr(path: str | Path) -> list[tuple[Any, str, float]]:
         return [(boxes[i].tolist(), str(txts[i]), float(scores[i])) for i in range(len(txts))]
     raw, _ = engine(str(path))
     return [(b, str(t), float(c)) for b, t, c in (raw or [])]
+
+
+TITLE_PROBE_HALF_WIDTHS = (1.5, 2.5, 4.0)  # in credit-line heights, centred on the credit block
+TITLE_PROBE_MIN_CONF = 0.85
+
+
+def _probe_missing_title(path: str | Path, raw: list[tuple[Any, str, float]]) -> tuple[Any, str, float] | None:
+    """Very short titles (e.g. the one-character 「信」) on a busy stage background are often missed by
+    full-frame text detection. When a credit/copyright block has no text line just above it, re-run OCR
+    on narrow strips centred above the block (titles are centred over the credits).
+    Among confident CJK reads the longest wins, so a narrow strip cannot truncate a longer title."""
+    if _ocr_kind != "v5" or not raw:
+        return None
+    meta = [b for b, t, c in raw if c >= 0.56 and KEY_RE.search(t)]
+    if not meta:
+        return None
+    top = min(p[1] for b in meta for p in b)
+    m_bot = max(p[1] for b in meta for p in b)
+    m_box = min(meta, key=lambda b: min(p[1] for p in b))
+    h = max(8.0, max(p[1] for p in m_box) - min(p[1] for p in m_box))
+    # Horizontal extent of the whole credit block (incl. value boxes split off from their keys)
+    block = [b for b, _, _ in raw if min(p[1] for p in b) >= top - 0.5 * h and max(p[1] for p in b) <= m_bot + 0.5 * h]
+    xs = [p[0] for b in block for p in b]
+    cx = 0.5 * (min(xs) + max(xs))
+    for b, _, _ in raw:  # something already sits just above the credits -> nothing to probe
+        if any(b is blk for blk in block):
+            continue
+        y_bot = max(p[1] for p in b)
+        bx0, bx1 = min(p[0] for p in b), max(p[0] for p in b)
+        # any text overlapping the probe strip (top - 2.4h .. top - 0.15h)
+        above = min(p[1] for p in b) < top - 0.15 * h and y_bot > top - 2.4 * h
+        if above and bx0 <= cx + 6 * h and bx1 >= cx - 6 * h:
+            return None
+    try:
+        from PIL import Image
+
+        engine, _ = _get_ocr_and_cc()
+        with Image.open(str(path)) as im:
+            img = im.convert("RGB")
+        y0, y1 = max(0.0, top - 2.4 * h), max(0.0, top - 0.15 * h)
+        if y1 - y0 < 8:
+            return None
+        best: tuple[Any, str, float] | None = None
+        for half in TITLE_PROBE_HALF_WIDTHS:
+            x0, x1 = max(0.0, cx - half * h), min(float(img.width), cx + half * h)
+            arr = np.array(img.crop((int(x0), int(y0), int(x1), int(y1))))
+            res = engine(arr, use_det=True, use_cls=False, use_rec=True)
+            if not getattr(res, "txts", None):
+                res = engine(arr, use_det=False, use_cls=False, use_rec=True)
+            txts, scores = getattr(res, "txts", None), getattr(res, "scores", None)
+            if not txts or scores is None:
+                continue
+            for txt, conf in zip(txts, scores):
+                txt, conf = str(txt).strip(), float(conf)
+                if conf < TITLE_PROBE_MIN_CONF or not (1 <= len(txt) <= 12 and len(_CJK_RE.findall(txt)) == len(txt)):
+                    continue
+                if best is None or len(txt) > len(best[1]) or (len(txt) == len(best[1]) and conf > best[2]):
+                    best = ([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], txt, conf)
+        return best
+    except Exception:
+        return None
+
+
+def _ocr_frame(path: str | Path) -> list[tuple[Any, str, float]]:
+    """OCR one card-region frame, plus a targeted re-read for a missing short title."""
+    raw = _run_ocr(path)
+    probed = _probe_missing_title(path, raw)
+    if probed is not None:
+        raw = raw + [probed]
+    return raw
 
 
 def to_hk_trad(text: str) -> str:
@@ -670,6 +741,7 @@ VALLEY_LOOKBACK_SEC = 75.0
 SAME_TITLE_MERGE_GAP_SEC = 45.0
 CONTINUATION_MAX_GAP_SEC = 180.0
 CONTINUATION_MERGE_GAP_SEC = 45.0
+CONTINUATION_EDGE_TRIM_SEC = 15.0
 
 
 def _norm_title(title: Any) -> str:
@@ -831,8 +903,9 @@ def apply_continuations(
         if gap > max_gap:
             i += 1
             continue
-        la = _lyric_set(frame_texts, float(A["start"]), float(A["end"]))
-        lb = _lyric_set(frame_texts, float(B["start"]), float(B["end"]))
+        # Ignore lyrics near the A|B boundary: an audio cut a few seconds late puts B's first slide inside A
+        la = _lyric_set(frame_texts, float(A["start"]), float(A["end"]) - CONTINUATION_EDGE_TRIM_SEC)
+        lb = _lyric_set(frame_texts, float(B["start"]) + CONTINUATION_EDGE_TRIM_SEC, float(B["end"]))
         if not (la and lb and lyrics_overlap(la, lb)):
             i += 1
             continue
@@ -876,7 +949,7 @@ def carry_over_ocr_info(old_segments: list[dict[str, Any]], new_segments: list[d
 
 
 OCR_CACHE_NAME = "ocr_frames.json"
-OCR_CACHE_VERSION = 1
+OCR_CACHE_VERSION = 2  # v2: short-title probe results are part of the cached OCR
 MIN_PIECE_SEC = 3.0
 
 
@@ -1002,7 +1075,7 @@ def _hi_res_ocr(
                 for fut in as_completed(futs):
                     key, q, fp = futs[fut]
                     if fut.result():
-                        raw = _run_ocr(fp)
+                        raw = _ocr_frame(fp)
                         cache.hi[f"{key}|{q}"] = _ocr_to_json(raw)
                         result[(key, q)] = _ocr_from_json(cache.hi[f"{key}|{q}"])
     return result
@@ -1102,7 +1175,7 @@ def scan_segments_screen_cards(
         for n_idx, (ts, kf_path) in enumerate(new_keyframes):
             if progress_cb and n_idx % 10 == 0:
                 progress_cb(25.0 + (n_idx / total_new) * 20.0, f"正在辨識新關鍵幀 ({n_idx}/{total_new})...")
-            cache.low_frames[round(ts, 2)] = _ocr_to_json(_run_ocr(kf_path))
+            cache.low_frames[round(ts, 2)] = _ocr_to_json(_ocr_frame(kf_path))
         if done_pieces:
             cache.low_windows = _merge_intervals(cache.low_windows + done_pieces)
         if new_keyframes or done_pieces:
