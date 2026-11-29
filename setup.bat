@@ -9,38 +9,49 @@ echo.
 
 python --version >nul 2>nul
 if not errorlevel 1 goto :PyOK
-echo [1/4] Python not found. Installing Python 3.12 via Windows winget...
+echo [1/5] Python not found. Installing Python 3.12 via Windows winget...
 winget install -e --id Python.Python.3.12 --scope user --accept-package-agreements --accept-source-agreements
 call :RefreshPath
 python --version >nul 2>nul
 if errorlevel 1 goto :PyFail
 
 :PyOK
-echo [1/4] OK - Python detected.
+echo [1/5] OK - Python detected.
 
 ffmpeg -version >nul 2>nul
 if not errorlevel 1 goto :FfOK
-echo [2/4] FFmpeg not found. Installing FFmpeg via Windows winget...
+echo [2/5] FFmpeg not found. Installing FFmpeg via Windows winget...
 winget install -e --id Gyan.FFmpeg --accept-package-agreements --accept-source-agreements
 call :RefreshPath
 ffmpeg -version >nul 2>nul
 if errorlevel 1 goto :FfFail
 
 :FfOK
-echo [2/4] OK - FFmpeg detected.
+echo [2/5] OK - FFmpeg detected.
 
-python -c "import aiohttp, yt_dlp, PIL, numpy, scipy, onnxruntime, rapidocr, opencc" >nul 2>nul
+where deno >nul 2>nul
+if not errorlevel 1 goto :JsOK
+where node >nul 2>nul
+if not errorlevel 1 goto :JsOK
+echo [3/5] Deno / Node.js not found. Installing Deno via Windows winget (lets yt-dlp talk to YouTube reliably)...
+winget install -e --id DenoLand.Deno --accept-package-agreements --accept-source-agreements
+call :RefreshPath
+
+:JsOK
+echo [3/5] OK - JavaScript runtime step done.
+
+python -c "import aiohttp, yt_dlp, yt_dlp_ejs, PIL, numpy, scipy, onnxruntime, rapidocr, opencc" >nul 2>nul
 if not errorlevel 1 goto :DepsOK
-echo [3/4] Installing lightweight Python packages into local .venv (1-2 min)...
+echo [4/5] Installing lightweight Python packages into local .venv (1-2 min)...
 if not exist ".venv\Scripts\python.exe" python -m venv .venv
 ".venv\Scripts\python.exe" -m pip install --upgrade pip
 ".venv\Scripts\python.exe" -m pip install -r requirements.txt
 if errorlevel 1 goto :DepsFail
 
 :DepsOK
-echo [3/4] OK - All Python packages ready.
+echo [4/5] OK - All Python packages ready.
 
-echo [4/4] Creating Desktop shortcut and starting background engine...
+echo [5/5] Creating Desktop shortcut and starting background engine...
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$ws = New-Object -ComObject WScript.Shell; $desk = [Environment]::GetFolderPath('Desktop'); $lnk = $ws.CreateShortcut((Join-Path $desk 'ChiLo YT-MP3 Studio.lnk')); $lnk.TargetPath = 'wscript.exe'; $lnk.Arguments = '\"' + (Join-Path $PWD 'start-hidden.vbs') + '\"'; $lnk.WorkingDirectory = $PWD.Path; $lnk.Description = 'Start ChiLo YT-MP3 Studio Background Engine'; $lnk.Save()"
 
 wscript.exe "%~dp0start-hidden.vbs"
@@ -80,4 +91,5 @@ set "PATH=%USR_PATH%;%SYS_PATH%"
 for /d %%D in ("%LOCALAPPDATA%\Microsoft\WinGet\Packages\Gyan.FFmpeg*") do (
     for /d %%B in ("%%D\ffmpeg-*\bin") do set "PATH=%%B;%PATH%"
 )
+for /d %%D in ("%LOCALAPPDATA%\Microsoft\WinGet\Packages\DenoLand.Deno*") do set "PATH=%%D;%PATH%"
 exit /b 0

@@ -45,7 +45,8 @@ from .metadata import (
     extract_video_id,
     parse_timestamps_from_text,
 )
-from .ocr_cards import carry_over_ocr_info, cleanup_orphan_ocr_temp, scan_segments_screen_cards
+from .ocr_cards import carry_over_ocr_info, cleanup_orphan_ocr_temp, save_stream_cache, scan_segments_screen_cards
+from .ytdl_opts import base_ydl_opts
 from .segmenter import (
     analyze_audio_file,
     build_visual_timeline,
@@ -183,10 +184,8 @@ def _download_or_reuse_youtube(
             progress_cb("downloaded", 100.0, "音軌下載完成，準備處理...")
 
     ydl_opts: dict[str, Any] = {
+        **base_ydl_opts(),
         "format": "bestaudio/best",
-        "noplaylist": True,
-        "quiet": True,
-        "no_warnings": True,
         "outtmpl": str(vdir / "source.%(ext)s"),
         "progress_hooks": [ydl_hook],
     }
@@ -201,6 +200,12 @@ def _download_or_reuse_youtube(
             shutil.rmtree(real_vdir, ignore_errors=True)
         vdir.rename(real_vdir)
         vdir = real_vdir
+
+    # Keep the stream URLs from this one extractor call so OCR scans need no second YouTube lookup
+    try:
+        save_stream_cache(vdir, info)
+    except Exception:
+        pass
 
     # Save stripped info.json for instant reuse
     slim_info = {
@@ -311,6 +316,7 @@ def _run_one_click_pipeline(job_id: str, payload: dict[str, Any]) -> None:
                 channel_name=meta.get("artist") or "",
                 progress_cb=lambda p, m: update("ocr", p, m),
                 analysis=ocr_analysis,
+                cache_dir=vdir,
             )
 
         target_dir = _resolve_target_folder(base_output_dir, meta.get("album") or meta["title"], enabled_count, subfolder_for_multi)
@@ -521,9 +527,18 @@ async def handle_job_status(request: web.Request) -> web.Response:
 
 
 def _inspect_metadata_only(url: str, clean_titles: bool) -> dict[str, Any]:
-    ydl_opts = {"quiet": True, "no_warnings": True, "noplaylist": True, "skip_download": True}
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(canonical_yt_url(url), download=False)
+    vid = extract_video_id(url)
+    info_file = _video_cache_dir(vid) / "info.json" if vid else None
+    info: dict[str, Any] | None = None
+    if info_file is not None and info_file.exists():
+        try:
+            info = json.loads(info_file.read_text(encoding="utf-8"))
+        except Exception:
+            info = None
+    if info is None:
+        ydl_opts = {**base_ydl_opts(), "skip_download": True}
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(canonical_yt_url(url), download=False)
     return extract_metadata_and_initial_chapters(info, clean_titles=clean_titles)
 
 
@@ -639,6 +654,7 @@ def _recompute_segments_sync(vid: str, body: dict[str, Any]) -> dict[str, Any]:
             segments=state["segments"],
             channel_name=ch_name,
             analysis=ocr_analysis,
+            cache_dir=_video_cache_dir(vid),
         )
         state["ocr_matched_count"] = matched
     else:

@@ -17,7 +17,7 @@ where ffmpeg >nul 2>nul
 if errorlevel 1 goto :NoFFmpeg
 
 :HasFFmpeg
-"%PY_EXE%" -c "import aiohttp, yt_dlp, PIL, numpy, scipy, onnxruntime, rapidocr, opencc" >nul 2>nul
+"%PY_EXE%" -c "import aiohttp, yt_dlp, yt_dlp_ejs, PIL, numpy, scipy, onnxruntime, rapidocr, opencc" >nul 2>nul
 if not errorlevel 1 goto :RunServer
 echo [Init] Installing required Python packages...
 "%PY_EXE%" -m pip install -r requirements.txt

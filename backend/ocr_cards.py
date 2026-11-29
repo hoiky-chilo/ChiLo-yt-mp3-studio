@@ -1,17 +1,23 @@
 from __future__ import annotations
 
 import difflib
+import json
+import os
 import re
 import shutil
 import subprocess
 import tempfile
 import threading
+import time
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Callable
 
 import numpy as np
 import yt_dlp
+
+from .ytdl_opts import base_ydl_opts
 
 try:
     from .segmenter import HOP_SEC
@@ -149,38 +155,99 @@ def to_hk_trad(text: str) -> str:
     return out
 
 
-def get_stream_video_urls(youtube_url: str) -> tuple[str | None, str | None]:
+def pick_stream_urls(info: dict[str, Any]) -> tuple[str | None, str | None]:
+    """Choose (low_res_url_480p_avc, high_res_url_1080p_or_720p) from an extracted yt-dlp info dict."""
+    formats = [
+        f for f in (info.get("formats") or [])
+        if f.get("vcodec") not in (None, "none") and f.get("url") and (f.get("height") or 0) >= 360
+    ]
+    if not formats:
+        u = info.get("url")
+        return u, u
+
+    def fmt_pref(f: dict[str, Any], target_h: int) -> tuple[int, int, int]:
+        h = int(f.get("height") or 0)
+        proto = str(f.get("protocol") or "")
+        # HLS m3u8 streams on YouTube are unthrottled on keyframe seeks, whereas single progressive itag=135 gets throttled
+        is_fast_seek = 1 if ("m3u8" in proto) else 0
+        vcodec = str(f.get("vcodec") or "")
+        is_avc = 1 if "avc" in vcodec else 0
+        return (is_fast_seek, -abs(h - target_h), is_avc)
+
+    low_candidates = [f for f in formats if 360 <= int(f.get("height") or 0) <= 480] or formats
+    hi_candidates = [f for f in formats if 720 <= int(f.get("height") or 0) <= 1080] or formats
+
+    low_best = max(low_candidates, key=lambda f: fmt_pref(f, 480))
+    hi_best = max(hi_candidates, key=lambda f: fmt_pref(f, 1080))
+    return low_best.get("url"), hi_best.get("url")
+
+
+STREAMS_CACHE_NAME = "streams.json"
+STREAM_DEFAULT_TTL_SEC = 4 * 3600
+STREAM_EXPIRY_MARGIN_SEC = 600
+
+
+def _url_expire_epoch(url: str | None) -> float | None:
+    if not url:
+        return None
+    try:
+        vals = urllib.parse.parse_qs(urllib.parse.urlparse(url).query).get("expire")
+        return float(vals[0]) if vals else None
+    except Exception:
+        return None
+
+
+def save_stream_cache(cache_dir: Path, info: dict[str, Any]) -> None:
+    """Persist the picked stream URLs (+ expiry) so later scans need no second YouTube extractor call."""
+    low, hi = pick_stream_urls(info)
+    if not low and not hi:
+        return
+    low = low or hi
+    hi = hi or low
+    exps = [e for e in (_url_expire_epoch(low), _url_expire_epoch(hi)) if e is not None]
+    expire = (min(exps) - STREAM_EXPIRY_MARGIN_SEC) if exps else (time.time() + STREAM_DEFAULT_TTL_SEC)
+    cache_dir = Path(cache_dir)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    _atomic_write_json(cache_dir / STREAMS_CACHE_NAME, {"low": low, "hi": hi, "expire": expire})
+
+
+def _load_stream_cache(cache_dir: Path) -> tuple[str, str] | None:
+    try:
+        data = json.loads((Path(cache_dir) / STREAMS_CACHE_NAME).read_text(encoding="utf-8"))
+        if float(data["expire"]) > time.time() and data.get("low") and data.get("hi"):
+            return str(data["low"]), str(data["hi"])
+    except Exception:
+        pass
+    return None
+
+
+def _atomic_write_json(path: Path, data: Any) -> None:
+    tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def get_stream_video_urls(youtube_url: str, cache_dir: Path | None = None) -> tuple[str | None, str | None]:
     """
     Return (low_res_url_480p_avc, high_res_url_1080p_or_720p) in a single metadata lookup.
     480p/360p H.264 is used for rapid keyframe scanning; 1080p/720p is used for precision text reading.
+    If cache_dir holds an unexpired streams.json it is used instead of contacting YouTube.
     """
-    ydl_opts = {"quiet": True, "no_warnings": True, "noplaylist": True, "skip_download": True}
+    if cache_dir is not None:
+        cached = _load_stream_cache(cache_dir)
+        if cached:
+            return cached
+    ydl_opts = {**base_ydl_opts(), "skip_download": True}
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(youtube_url, download=False)
-        formats = [
-            f for f in (info.get("formats") or [])
-            if f.get("vcodec") not in (None, "none") and f.get("url") and (f.get("height") or 0) >= 360
-        ]
-        if not formats:
-            u = info.get("url")
-            return u, u
-
-        def fmt_pref(f: dict[str, Any], target_h: int) -> tuple[int, int, int]:
-            h = int(f.get("height") or 0)
-            proto = str(f.get("protocol") or "")
-            # HLS m3u8 streams on YouTube are unthrottled on keyframe seeks, whereas single progressive itag=135 gets throttled
-            is_fast_seek = 1 if ("m3u8" in proto) else 0
-            vcodec = str(f.get("vcodec") or "")
-            is_avc = 1 if "avc" in vcodec else 0
-            return (is_fast_seek, -abs(h - target_h), is_avc)
-
-        low_candidates = [f for f in formats if 360 <= int(f.get("height") or 0) <= 480] or formats
-        hi_candidates = [f for f in formats if 720 <= int(f.get("height") or 0) <= 1080] or formats
-
-        low_best = max(low_candidates, key=lambda f: fmt_pref(f, 480))
-        hi_best = max(hi_candidates, key=lambda f: fmt_pref(f, 1080))
-        return low_best.get("url"), hi_best.get("url")
+        low, hi = pick_stream_urls(info)
+        if cache_dir is not None and (low or hi):
+            try:
+                save_stream_cache(cache_dir, info)
+            except Exception:
+                pass
+        return low, hi
     except Exception:
         return None, None
 
@@ -808,12 +875,146 @@ def carry_over_ocr_info(old_segments: list[dict[str, Any]], new_segments: list[d
     return n
 
 
+OCR_CACHE_NAME = "ocr_frames.json"
+OCR_CACHE_VERSION = 1
+MIN_PIECE_SEC = 3.0
+
+
+def subtract_intervals(
+    windows: list[tuple[float, float]],
+    covered: list[tuple[float, float]],
+    min_piece: float = MIN_PIECE_SEC,
+) -> list[tuple[float, float]]:
+    """Parts of `windows` not inside `covered`. Windows untouched by `covered` are kept whole;
+    leftover pieces of partially covered windows shorter than `min_piece` are dropped."""
+    cov = sorted((float(a), float(b)) for a, b in covered)
+    out: list[tuple[float, float]] = []
+    for w_st, w_en in windows:
+        pieces = [(float(w_st), float(w_en))]
+        touched = False
+        for c_st, c_en in cov:
+            nxt: list[tuple[float, float]] = []
+            for a, b in pieces:
+                if c_en <= a or c_st >= b:
+                    nxt.append((a, b))
+                    continue
+                touched = True
+                if c_st > a:
+                    nxt.append((a, c_st))
+                if c_en < b:
+                    nxt.append((c_en, b))
+            pieces = nxt
+        if not touched:
+            out.append((float(w_st), float(w_en)))
+        else:
+            out.extend((a, b) for a, b in pieces if b - a >= min_piece)
+    return out
+
+
+def _merge_intervals(ivs: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    out: list[list[float]] = []
+    for a, b in sorted(ivs):
+        if out and a <= out[-1][1] + 0.01:
+            out[-1][1] = max(out[-1][1], b)
+        else:
+            out.append([a, b])
+    return [(a, b) for a, b in out]
+
+
+def _ocr_to_json(raw: list[Any]) -> list[Any]:
+    return [
+        [[[float(p[0]), float(p[1])] for p in box], str(txt), float(conf)]
+        for box, txt, conf in (raw or [])
+    ]
+
+
+def _ocr_from_json(data: list[Any]) -> list[tuple[Any, str, float]]:
+    return [(box, txt, float(conf)) for box, txt, conf in data]
+
+
+def _ocr_engine_id() -> str:
+    return f"{_ocr_kind}|{OCR_DET_MODEL.name}|{OCR_REC_MODEL.name}|{CARD_CROP}"
+
+
+class _OcrFrameCache:
+    """Per-video JSON cache of raw OCR results. Any error only disables caching; never raises."""
+
+    def __init__(self, cache_dir: Path | None):
+        self.path: Path | None = Path(cache_dir) / OCR_CACHE_NAME if cache_dir is not None else None
+        self.engine = _ocr_engine_id()
+        self.low_windows: list[tuple[float, float]] = []
+        self.low_frames: dict[float, list[Any]] = {}
+        self.hi: dict[str, list[Any]] = {}
+        if self.path is None:
+            return
+        try:
+            if self.path.exists():
+                d = json.loads(self.path.read_text(encoding="utf-8"))
+                if d.get("v") == OCR_CACHE_VERSION and d.get("engine") == self.engine:
+                    self.low_windows = _merge_intervals([(float(a), float(b)) for a, b in d["low_windows"]])
+                    self.low_frames = {float(ts): raw for ts, raw in d["low_frames"]}
+                    self.hi = dict(d["hi"])
+        except Exception:
+            self.low_windows, self.low_frames, self.hi = [], {}, {}
+
+    def save(self) -> None:
+        if self.path is None:
+            return
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_write_json(self.path, {
+                "v": OCR_CACHE_VERSION,
+                "engine": self.engine,
+                "low_windows": [[a, b] for a, b in self.low_windows],
+                "low_frames": [[ts, raw] for ts, raw in sorted(self.low_frames.items())],
+                "hi": self.hi,
+            })
+        except Exception:
+            self.path = None
+
+
+def _hi_res_ocr(
+    jobs: list[tuple[float, int]],
+    cache: "_OcrFrameCache",
+    stream_urls: Callable[[], tuple[str | None, str | None]],
+    tmp_path: Path,
+    prefix: str,
+) -> dict[tuple[str, int], list[Any]]:
+    """OCR hi-res grabs for [(ts, quality)], using the cache; only misses touch the remote stream.
+    Returns {(f"{ts:.2f}", q): raw_ocr} for every job that has a result (failed grabs are absent)."""
+    result: dict[tuple[str, int], list[Any]] = {}
+    misses: list[tuple[str, float, int]] = []
+    for ts, q in jobs:
+        key = f"{ts:.2f}"
+        hit = cache.hi.get(f"{key}|{q}")
+        if hit is not None:
+            result[(key, q)] = _ocr_from_json(hit)
+        elif not any(m[0] == key and m[2] == q for m in misses):
+            misses.append((key, ts, q))
+    if misses:
+        _low, hi_url = stream_urls()
+        if hi_url:
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                futs = {}
+                for n, (key, ts, q) in enumerate(misses):
+                    fp = tmp_path / f"{prefix}_{n}.jpg"
+                    futs[pool.submit(_grab_cropped_frame, hi_url, ts, fp, q)] = (key, q, fp)
+                for fut in as_completed(futs):
+                    key, q, fp = futs[fut]
+                    if fut.result():
+                        raw = _run_ocr(fp)
+                        cache.hi[f"{key}|{q}"] = _ocr_to_json(raw)
+                        result[(key, q)] = _ocr_from_json(cache.hi[f"{key}|{q}"])
+    return result
+
+
 def scan_segments_screen_cards(
     youtube_url: str,
     segments: list[dict[str, Any]],
     channel_name: str = "",
     progress_cb: Callable[[float, str], None] | None = None,
     analysis: dict[str, Any] | None = None,
+    cache_dir: Path | None = None,
 ) -> int:
     """
     Two-Stage Coarse-to-Fine Screen Song-Card Recognizer:
@@ -823,68 +1024,103 @@ def scan_segments_screen_cards(
       Stage 4 (only when >=2 cards were found): card-guided boundary refinement - split at new cards,
       merge same-title neighbours, and continue titles across lyric-matching untitled segments.
       `segments` may be modified IN PLACE (items inserted / deleted).
-      All temporary JPEGs are automatically purged upon exit (0 KB SSD residue).
+      Temporary JPEGs are purged upon exit; the OCR text results (not images) are cached as JSON in
+      `cache_dir/ocr_frames.json` (stream URLs in `streams.json`), so re-runs on the same video make
+      no remote fetches for already-scanned windows / frames.
     """
     cleanup_orphan_ocr_temp()
     enabled_indices = [i for i, s in enumerate(segments) if s.get("enabled", True)]
     if not enabled_indices:
         return 0
 
-    if progress_cb:
-        progress_cb(5.0, "正在取得影片串流網址...")
-
-    low_url, hi_url = get_stream_video_urls(youtube_url)
-    if not low_url and not hi_url:
-        return 0
-    low_url = low_url or hi_url
-    hi_url = hi_url or low_url
-    assert low_url is not None and hi_url is not None
-
     _get_ocr_and_cc()
     enabled_segs = [segments[i] for i in enabled_indices]
     windows = _merge_scan_windows(enabled_segs, lead_in_sec=115.0)
+    cache = _OcrFrameCache(cache_dir)
+
+    url_state: dict[str, Any] = {"done": False, "low": None, "hi": None}
+
+    def stream_urls() -> tuple[str | None, str | None]:
+        """Fetch stream URLs lazily, only when something actually needs a remote fetch."""
+        if not url_state["done"]:
+            if progress_cb:
+                progress_cb(5.0, "正在取得影片串流網址...")
+            low, hi = get_stream_video_urls(youtube_url, cache_dir)
+            low = low or hi
+            hi = hi or low
+            url_state.update(done=True, low=low, hi=hi)
+        return url_state["low"], url_state["hi"]
 
     with tempfile.TemporaryDirectory(prefix="ytmp3_ocr_") as tmp_dir:
         tmp_path = Path(tmp_dir)
 
-        # Stage 1: Extract 480p keyframes across music windows concurrently
+        # Stage 1: 480p keyframes across music windows; windows already covered by the cache are not re-fetched
         if progress_cb:
             progress_cb(12.0, f"正在快掃 {len(windows)} 段音樂區關鍵幀...")
 
-        all_keyframes: list[tuple[float, Path]] = []
-        with ThreadPoolExecutor(max_workers=min(STAGE1_WORKERS, max(1, len(windows)))) as pool:
-            win_futs = {
-                pool.submit(_extract_window_keyframes, low_url, w_st, w_en, tmp_path / f"w{idx}"): idx
-                for idx, (w_st, w_en) in enumerate(windows)
-            }
-            failed_wins: list[tuple[float, float, int]] = []
-            for fut in as_completed(win_futs):
-                kfs = fut.result()
-                if kfs:
-                    all_keyframes.extend(kfs)
-                else:
-                    w_st, w_en = windows[win_futs[fut]]
-                    failed_wins.append((w_st, w_en, win_futs[fut]))
-        # Remote streams occasionally time out under parallel load: retry empty windows once (sequentially-ish)
-        if failed_wins:
-            with ThreadPoolExecutor(max_workers=min(3, len(failed_wins))) as pool:
-                retry = [
-                    pool.submit(_extract_window_keyframes, low_url, w_st, w_en, tmp_path / f"r{idx}")
-                    for w_st, w_en, idx in failed_wins
-                ]
-                for fut in retry:
-                    all_keyframes.extend(fut.result())
+        pieces = subtract_intervals(windows, cache.low_windows)
+        low_url: str | None = None
+        if pieces:
+            low_url, _hi = stream_urls()
+            if not low_url:
+                if not cache.low_frames:
+                    return 0
+                pieces = []
+        new_keyframes: list[tuple[float, Path]] = []
+        done_pieces: list[tuple[float, float]] = []
+        if pieces and low_url:
+            with ThreadPoolExecutor(max_workers=min(STAGE1_WORKERS, max(1, len(pieces)))) as pool:
+                win_futs = {
+                    pool.submit(_extract_window_keyframes, low_url, w_st, w_en, tmp_path / f"w{idx}"): idx
+                    for idx, (w_st, w_en) in enumerate(pieces)
+                }
+                failed_wins: list[tuple[float, float, int]] = []
+                for fut in as_completed(win_futs):
+                    kfs = fut.result()
+                    w_st, w_en = pieces[win_futs[fut]]
+                    if kfs:
+                        new_keyframes.extend(kfs)
+                        done_pieces.append((w_st, w_en))
+                    else:
+                        failed_wins.append((w_st, w_en, win_futs[fut]))
+            # Remote streams occasionally time out under parallel load: retry empty windows once (sequentially-ish)
+            if failed_wins:
+                with ThreadPoolExecutor(max_workers=min(3, len(failed_wins))) as pool:
+                    retry = [
+                        (pool.submit(_extract_window_keyframes, low_url, w_st, w_en, tmp_path / f"r{idx}"), w_st, w_en)
+                        for w_st, w_en, idx in failed_wins
+                    ]
+                    for fut, w_st, w_en in retry:
+                        kfs = fut.result()
+                        if kfs:
+                            new_keyframes.extend(kfs)
+                            done_pieces.append((w_st, w_en))
 
-        all_keyframes.sort(key=lambda x: x[0])
+        # OCR the new keyframes once and remember the raw results (also for frames with no text)
+        new_keyframes.sort(key=lambda x: x[0])
+        total_new = max(1, len(new_keyframes))
+        for n_idx, (ts, kf_path) in enumerate(new_keyframes):
+            if progress_cb and n_idx % 10 == 0:
+                progress_cb(25.0 + (n_idx / total_new) * 20.0, f"正在辨識新關鍵幀 ({n_idx}/{total_new})...")
+            cache.low_frames[round(ts, 2)] = _ocr_to_json(_run_ocr(kf_path))
+        if done_pieces:
+            cache.low_windows = _merge_intervals(cache.low_windows + done_pieces)
+        if new_keyframes or done_pieces:
+            cache.save()
+
+        all_keyframes = sorted(
+            (ts, raw) for ts, raw in cache.low_frames.items()
+            if any(w_st <= ts <= w_en for w_st, w_en in windows)
+        )
         raw_hits: list[tuple[float, dict[str, Any]]] = []
         frame_texts: list[tuple[float, list[str]]] = []
         total_kf = max(1, len(all_keyframes))
 
-        for k_idx, (ts, kf_path) in enumerate(all_keyframes):
+        for k_idx, (ts, raw_json) in enumerate(all_keyframes):
             if progress_cb and k_idx % 10 == 0:
-                pct = 25.0 + (k_idx / total_kf) * 45.0
+                pct = 45.0 + (k_idx / total_kf) * 25.0
                 progress_cb(pct, f"正在掃描關鍵幀字幕卡 ({k_idx}/{total_kf})...")
-            raw_ocr = _run_ocr(kf_path)
+            raw_ocr = _ocr_from_json(raw_json)
             if not raw_ocr:
                 continue
             grouped = _group_ocr_lines(raw_ocr, channel_name)
@@ -902,25 +1138,22 @@ def scan_segments_screen_cards(
             if progress_cb:
                 progress_cb(75.0, f"已定位 {len(clusters)} 張歌名卡，正在以 1080p 原畫精讀文字...")
 
-            hi_tasks: dict[Any, tuple[int, Path]] = {}
-            with ThreadPoolExecutor(max_workers=6) as pool:
-                for c_idx, cl in enumerate(clusters):
-                    # Pick 2nd keyframe if available (avoids fade-in translucency on 1st keyframe)
-                    pick_ts = cl[1][0] if len(cl) >= 2 else cl[0][0]
-                    for sub_i, offset in enumerate((0.0, 1.5)):
-                        hp = tmp_path / f"hi_{c_idx}_{sub_i}.jpg"
-                        hi_tasks[pool.submit(_grab_cropped_frame, hi_url, pick_ts + offset, hp, 1)] = (c_idx, hp)
-
-                hi_frames: dict[int, list[Path]] = {i: [] for i in range(len(clusters))}
-                for fut in as_completed(hi_tasks):
-                    c_idx, hp = hi_tasks[fut]
-                    if fut.result():
-                        hi_frames[c_idx].append(hp)
+            hi_jobs: list[tuple[int, float, int]] = []  # (cluster idx, ts, quality)
+            for c_idx, cl in enumerate(clusters):
+                # Pick 2nd keyframe if available (avoids fade-in translucency on 1st keyframe)
+                pick_ts = cl[1][0] if len(cl) >= 2 else cl[0][0]
+                for offset in (0.0, 1.5):
+                    hi_jobs.append((c_idx, pick_ts + offset, 1))
+            hi_raw = _hi_res_ocr([(ts_, q_) for _, ts_, q_ in hi_jobs], cache, stream_urls, tmp_path, "hi")
+            hi_frames: dict[int, list[list[Any]]] = {i: [] for i in range(len(clusters))}
+            for c_idx, ts_, q_ in hi_jobs:
+                r_ = hi_raw.get((f"{ts_:.2f}", q_))
+                if r_ is not None:
+                    hi_frames[c_idx].append(r_)
 
             for c_idx, cl in enumerate(clusters):
                 cands = [card for _, card in cl]
-                for hp in hi_frames.get(c_idx, []):
-                    r_hi = _run_ocr(hp)
+                for r_hi in hi_frames.get(c_idx, []):
                     if r_hi:
                         hi_card = parse_song_card_from_lines(_group_ocr_lines(r_hi, channel_name), res_bonus=2.5)
                         if hi_card:
@@ -949,32 +1182,31 @@ def scan_segments_screen_cards(
 
         unmatched_rel = [rel_i for rel_i in range(len(enabled_segs)) if rel_i not in assigned]
         if unmatched_rel:
-            fb_tasks: dict[Any, tuple[int, Path]] = {}
-            with ThreadPoolExecutor(max_workers=8) as pool:
-                for rel_i in unmatched_rel:
-                    st = float(enabled_segs[rel_i]["start"])
-                    en = float(enabled_segs[rel_i]["end"])
-                    for off_i, off in enumerate((2.5, 5.5, 8.5, 12.0)):
-                        if st + off < en - 3.0:
-                            fp = tmp_path / f"fb_{rel_i}_{off_i}.jpg"
-                            fb_tasks[pool.submit(_grab_cropped_frame, hi_url, st + off, fp, 2)] = (rel_i, fp)
-
-                fb_frames: dict[int, list[Path]] = {r: [] for r in unmatched_rel}
-                for fut in as_completed(fb_tasks):
-                    rel_i, fp = fb_tasks[fut]
-                    if fut.result():
-                        fb_frames[rel_i].append(fp)
+            fb_jobs: list[tuple[int, float, int]] = []
+            for rel_i in unmatched_rel:
+                st = float(enabled_segs[rel_i]["start"])
+                en = float(enabled_segs[rel_i]["end"])
+                for off in (2.5, 5.5, 8.5, 12.0):
+                    if st + off < en - 3.0:
+                        fb_jobs.append((rel_i, st + off, 2))
+            fb_raw = _hi_res_ocr([(ts_, q_) for _, ts_, q_ in fb_jobs], cache, stream_urls, tmp_path, "fb")
+            fb_frames: dict[int, list[list[Any]]] = {r: [] for r in unmatched_rel}
+            for rel_i, ts_, q_ in fb_jobs:
+                r_ = fb_raw.get((f"{ts_:.2f}", q_))
+                if r_ is not None:
+                    fb_frames[rel_i].append(r_)
 
             for rel_i in unmatched_rel:
                 fb_cands: list[dict[str, Any]] = []
-                for fp in fb_frames.get(rel_i, []):
-                    r_fb = _run_ocr(fp)
+                for r_fb in fb_frames.get(rel_i, []):
                     if r_fb:
                         c_fb = parse_song_card_from_lines(_group_ocr_lines(r_fb, channel_name), res_bonus=2.5)
                         if c_fb:
                             fb_cands.append(c_fb)
                 if fb_cands:
                     assigned[rel_i] = {"timestamp": enabled_segs[rel_i]["start"], "card": _consolidate_cluster(fb_cands)}
+
+        cache.save()
 
         for rel_i, ev in assigned.items():
             seg = segments[enabled_indices[rel_i]]
