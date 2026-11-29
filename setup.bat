@@ -29,7 +29,7 @@ if errorlevel 1 goto :FfFail
 :FfOK
 echo [2/4] OK - FFmpeg detected.
 
-python -c "import aiohttp, yt_dlp, PIL, numpy, scipy, onnxruntime, rapidocr_onnxruntime, opencc" >nul 2>nul
+python -c "import aiohttp, yt_dlp, PIL, numpy, scipy, onnxruntime, rapidocr, opencc" >nul 2>nul
 if not errorlevel 1 goto :DepsOK
 echo [3/4] Installing lightweight Python packages into local .venv (1-2 min)...
 if not exist ".venv\Scripts\python.exe" python -m venv .venv

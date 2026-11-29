@@ -13,15 +13,29 @@ import yt_dlp
 
 _ocr_lock = threading.Lock()
 _ocr_engine = None
+_ocr_kind = "none"  # "v5" (rapidocr + PP-OCRv5) or "legacy" (rapidocr_onnxruntime)
 _cc_converter = None
+_cc_detector = None
 
-CREDIT_LINE_RE = re.compile(
-    r"(?:"
-    r"作曲|作詞|填詞|編曲|監製|譯詞|中譯|主唱|原唱|演唱"
-    r"|曲\s*[、/／&及,，\s]{0,3}詞?"
-    r"|(?:^|[\s|｜/／])(?:曲|詞|編|監)\s*[:：]"
+# Same location segmenter.py uses for yamnet.onnx
+MODELS_DIR = Path(__file__).resolve().parent.parent / "models"
+OCR_DET_MODEL = MODELS_DIR / "ch_PP-OCRv5_det_mobile.onnx"
+OCR_REC_MODEL = MODELS_DIR / "ch_PP-OCRv5_rec_mobile.onnx"
+
+# Bottom 80% of the frame (20% -> 100% height): the credit line can sit at ~92-97% height.
+CARD_CROP = "crop=iw*0.86:ih*0.80:iw*0.07:ih*0.20"
+
+_COPYRIGHT_KEYS = r"版權|版权|copyright|©"
+_PERFORMER_KEYS = r"主唱|原唱|演唱"
+_CREDIT_KEYS = (
+    r"曲\s*[、/／&]\s*詞?|曲詞|作曲|作詞|填詞|譯詞|中譯|粵譯|編曲|監製"
     r"|(?:music|lyrics|words|written|composed|arranged)\s+by"
-    r")",
+    # lone 曲/詞 only count at line start / after whitespace or punctuation / before a colon
+    r"|(?:^|(?<=[\s|｜/／、,，;；]))[曲詞](?![\u4e00-\u9fff])"
+    r"|[曲詞調](?=\s*[:：])"
+)
+KEY_RE = re.compile(
+    rf"(?P<copy>{_COPYRIGHT_KEYS})|(?P<perf>{_PERFORMER_KEYS})|(?P<cred>{_CREDIT_KEYS})",
     re.IGNORECASE,
 )
 
@@ -30,11 +44,15 @@ COPYRIGHT_LINE_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Generic broadcast / logo noise only. Channel-specific logo text is filtered via channel_name.
 IGNORE_NOISE_RE = re.compile(
     r"^(?:viutv|o?viutv|viu|chill\s*club|chillclu[A-Za-z0-9?]*|club|lclub|"
     r"hd|live|4k|111+)$",
     re.IGNORECASE,
 )
+
+_KEEP_CHAR = ""  # private-use placeholder, untouched by OpenCC
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 
 
 def cleanup_orphan_ocr_temp() -> None:
@@ -45,27 +63,75 @@ def cleanup_orphan_ocr_temp() -> None:
             shutil.rmtree(p, ignore_errors=True)
 
 
+def _build_engine():
+    """Return (engine, kind). Prefer rapidocr + bundled PP-OCRv5 models; fall back to rapidocr_onnxruntime."""
+    try:
+        from rapidocr import ModelType, OCRVersion, RapidOCR
+
+        if not (OCR_DET_MODEL.exists() and OCR_REC_MODEL.exists()):
+            raise FileNotFoundError("bundled PP-OCRv5 models missing in models/")
+        engine = RapidOCR(params={
+            "Global.use_cls": False,
+            "Global.log_level": "error",
+            "Det.ocr_version": OCRVersion.PPOCRV5,
+            "Det.model_type": ModelType.MOBILE,
+            "Det.model_path": str(OCR_DET_MODEL),
+            "Det.limit_type": "max",
+            "Det.limit_side_len": 1280,
+            "Rec.ocr_version": OCRVersion.PPOCRV5,
+            "Rec.model_type": ModelType.MOBILE,
+            "Rec.model_path": str(OCR_REC_MODEL),
+        })
+        return engine, "v5"
+    except Exception:
+        from rapidocr_onnxruntime import RapidOCR as LegacyRapidOCR
+        return LegacyRapidOCR(use_cls=False), "legacy"
+
+
 def _get_ocr_and_cc():
-    global _ocr_engine, _cc_converter
+    global _ocr_engine, _ocr_kind, _cc_converter, _cc_detector
     if _ocr_engine is not None:
         return _ocr_engine, _cc_converter
     with _ocr_lock:
         if _ocr_engine is None:
-            from rapidocr_onnxruntime import RapidOCR
-            _ocr_engine = RapidOCR(use_cls=False)
+            engine, kind = _build_engine()
             try:
                 from opencc import OpenCC
                 _cc_converter = OpenCC("s2hk")
+                _cc_detector = OpenCC("s2t")
             except Exception:
                 _cc_converter = None
+                _cc_detector = None
+            _ocr_kind = kind
+            _ocr_engine = engine
     return _ocr_engine, _cc_converter
+
+
+def _run_ocr(path: str | Path) -> list[tuple[Any, str, float]]:
+    """Run OCR on an image and normalise either engine to [(box_points, text, score), ...]."""
+    engine, _ = _get_ocr_and_cc()
+    if _ocr_kind == "v5":
+        res = engine(str(path))
+        txts = getattr(res, "txts", None)
+        boxes = getattr(res, "boxes", None)
+        scores = getattr(res, "scores", None)
+        if not txts or boxes is None or scores is None:
+            return []
+        return [(boxes[i].tolist(), str(txts[i]), float(scores[i])) for i in range(len(txts))]
+    raw, _ = engine(str(path))
+    return [(b, str(t), float(c)) for b, t, c in (raw or [])]
 
 
 def to_hk_trad(text: str) -> str:
     if not text:
         return ""
     _, cc = _get_ocr_and_cc()
-    out = cc.convert(text) if cc else text
+    out = text
+    # PP-OCRv5 already outputs Traditional; only convert when simplified-only characters are present.
+    # 祢 (the Christian "You") is valid in HK Traditional text but OpenCC maps it to 禰, so protect it.
+    masked = text.replace("祢", _KEEP_CHAR)
+    if cc and _cc_detector and _cc_detector.convert(masked) != masked:
+        out = cc.convert(masked).replace(_KEEP_CHAR, "祢")
     out = out.replace("：", ": ").replace("  ", " ").strip()
     out = re.sub(r":\s+", "：", out)
     return out
@@ -115,7 +181,7 @@ def _grab_cropped_frame(stream_url: str, timestamp: float, out_jpg: Path, qualit
         "-nostdin",
         "-ss", f"{max(0.0, timestamp):.2f}",
         "-i", stream_url,
-        "-vf", "crop=iw*0.86:ih*0.75:iw*0.07:ih*0.20",
+        "-vf", CARD_CROP,
         "-frames:v", "1",
         "-q:v", str(quality),
         str(out_jpg),
@@ -141,7 +207,7 @@ def _extract_window_keyframes(stream_url: str, w_start: float, w_end: float, out
         "-t", f"{dur:.2f}",
         "-copyts",
         "-i", stream_url,
-        "-vf", "showinfo,crop=iw*0.86:ih*0.75:iw*0.07:ih*0.20",
+        "-vf", f"showinfo,{CARD_CROP}",
         "-fps_mode", "vfr",
         "-q:v", "3",
         str(out_dir / "kf_%04d.jpg"),
@@ -166,7 +232,29 @@ def _extract_window_keyframes(stream_url: str, w_start: float, w_end: float, out
     return paired
 
 
-def _group_ocr_lines(ocr_items: list[Any]) -> list[dict[str, Any]]:
+def _is_channel_noise(compact: str, channel_name: str) -> bool:
+    """True if a box is just the channel's own logo / watermark text."""
+    ch = re.sub(r"\s+", "", (channel_name or "").lower())
+    if not ch:
+        return False
+    c = compact.lower()
+    # Only the box-is-part-of-channel-name direction: a longer box that merely *contains* the
+    # channel name (e.g. "版權：<channel>") is real card content and must be kept.
+    if len(c) >= 2 and c in ch:
+        return True
+    # Logo boxes made only of channel-name fragments: strip channel words and channel CJK characters; nothing left => noise
+    if len(c) <= 12:
+        rest = c
+        for word in re.findall(r"[a-z0-9]{2,}", (channel_name or "").lower()):  # words BEFORE space removal
+            rest = rest.replace(word, "")
+        ch_cjk = set(_CJK_RE.findall(ch))
+        rest = "".join(x for x in rest if x not in ch_cjk)
+        if rest != c and not rest:
+            return True
+    return False
+
+
+def _group_ocr_lines(ocr_items: list[Any], channel_name: str = "") -> list[dict[str, Any]]:
     boxes: list[dict[str, Any]] = []
     for item in ocr_items or []:
         pts, raw_txt, conf = item[0], str(item[1] or "").strip(), float(item[2] or 0.0)
@@ -177,6 +265,8 @@ def _group_ocr_lines(ocr_items: list[Any]) -> list[dict[str, Any]]:
         if not compact or IGNORE_NOISE_RE.match(compact):
             continue
         if re.search(r"chill\s*clu|lclub", compact, re.IGNORECASE):
+            continue
+        if _is_channel_noise(compact, channel_name):
             continue
 
         ys = [p[1] for p in pts]
@@ -219,53 +309,80 @@ def _group_ocr_lines(ocr_items: list[Any]) -> list[dict[str, Any]]:
     return merged_lines
 
 
+def _is_logo_noise_line(txt: str) -> bool:
+    """Very short Latin junk with no CJK (stray logo reads like 'rodn', 'pu05').
+    Short real words such as 'Amen' / 'HOPE' (Capitalised or ALL CAPS letters) are kept."""
+    if _CJK_RE.search(txt):
+        return False
+    alnum = re.sub(r"[^A-Za-z0-9]+", "", txt)
+    if len(alnum) > 5:
+        return False
+    return not re.fullmatch(r"[A-Z][a-z]{1,4}|[A-Z]{2,5}", alnum)
+
+
+def _split_meta_fields(txt: str) -> list[tuple[str, str, str]]:
+    """Split a meta line into [(kind, key, value)] by credit/copyright/performer keys."""
+    matches = list(KEY_RE.finditer(txt))
+    fields: list[tuple[str, str, str]] = []
+    for i, m in enumerate(matches):
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(txt)
+        kind = "copy" if m.group("copy") else ("perf" if m.group("perf") else "cred")
+        key = re.sub(r"\s+", "", m.group(0))
+        if kind == "cred" and re.fullmatch(r"曲[、/／&]詞?|曲詞", key):
+            key = "曲、詞"
+        val = txt[m.end():end].strip(" 　\t:：|｜、丶")
+        fields.append((kind, key, val))
+    return fields
+
+
 def parse_song_card_from_lines(lines: list[dict[str, Any]], res_bonus: float = 0.0) -> dict[str, Any] | None:
     if len(lines) < 2:
         return None
 
-    credit_indices: list[int] = []
-    copyright_indices: list[int] = []
-
+    meta_fields: dict[int, list[tuple[str, str, str]]] = {}
     for idx, ln in enumerate(lines):
-        txt = ln["text"]
-        if COPYRIGHT_LINE_RE.search(txt):
-            copyright_indices.append(idx)
-        elif CREDIT_LINE_RE.search(txt):
-            credit_indices.append(idx)
-        elif re.match(r"^曲[、,，/／]\s*[:：]?", txt):
-            ln["text"] = re.sub(r"^曲[、,，/／]\s*[:：]?", "曲、詞：", txt)
-            credit_indices.append(idx)
+        if _is_logo_noise_line(ln["text"]):
+            continue
+        fields = _split_meta_fields(ln["text"])
+        if fields:
+            meta_fields[idx] = fields
+        elif COPYRIGHT_LINE_RE.search(ln["text"]):
+            meta_fields[idx] = [("copy", "", ln["text"].strip())]
 
-    if not credit_indices and not copyright_indices:
+    if not meta_fields:
         return None
 
-    first_meta_idx = min(credit_indices + copyright_indices)
-    header_lines = [ln for ln in lines[:first_meta_idx] if len(re.sub(r"\W+", "", ln["text"])) >= 1]
+    first_meta_idx = min(meta_fields)
+    header_lines = [
+        ln for ln in lines[:first_meta_idx]
+        if len(re.sub(r"\W+", "", ln["text"])) >= 1 and not _is_logo_noise_line(ln["text"])
+    ]
     if not header_lines:
         return None
 
-    composer_parts: list[str] = []
-    performer_from_credit = ""
-    for idx in credit_indices:
-        raw_c = lines[idx]["text"].strip()
-        m_singer = re.match(r"^(?:主唱|演唱|唱)\s*[:：]?\s*(.+)$", raw_c)
-        if m_singer:
-            performer_from_credit = m_singer.group(1).strip()
-            continue
-        composer_parts.append(raw_c)
-
+    credits: list[tuple[str, str]] = []
     copyright_parts: list[str] = []
-    for idx in copyright_indices:
-        raw_cp = lines[idx]["text"].strip()
-        cleaned_cp = re.sub(r"^(?:版權|版权|copyright)\s*[:：]?\s*", "", raw_cp, flags=re.IGNORECASE).strip()
-        copyright_parts.append(cleaned_cp or raw_cp)
+    performer_from_credit = ""
+    has_copyright = False
+    for idx in sorted(meta_fields):
+        for kind, key, val in meta_fields[idx]:
+            if kind == "copy":
+                has_copyright = True
+            if not val:
+                continue
+            if kind == "copy":
+                copyright_parts.append(val)
+            elif kind == "perf":
+                performer_from_credit = performer_from_credit or val
+            else:
+                credits.append((key, val))
 
     song_title = header_lines[0]["text"].strip(" 「」『』《》\"'")
     song_title = re.sub(r"^[A-Z0-9\?]{1,5}\s+(?=[\u4e00-\u9fff])", "", song_title).strip()
     song_title = re.sub(r"(?<=[\u4e00-\u9fff])\s+[A-Z0-9\?]{1,4}$", "", song_title).strip()
     card_artist = performer_from_credit
 
-    if len(header_lines) >= 2 and not copyright_indices:
+    if len(header_lines) >= 2 and not has_copyright:
         h0 = header_lines[0]["h"]
         h1 = header_lines[1]["h"]
         cand_artist = header_lines[1]["text"].strip()
@@ -275,16 +392,10 @@ def parse_song_card_from_lines(lines: list[dict[str, Any]], res_bonus: float = 0
     if len(song_title) < 1 or len(song_title) > 60:
         return None
 
-    clean_composer_names: list[str] = []
-    for cp in composer_parts:
-        val = re.sub(
-            r"^(?:曲\s*[、/／&及,，丶]?\s*詞?|作曲|作詞|填詞|編曲|監製|譯詞|[曲詞卜丶、]{1,3})\s*[:：]\s*",
-            "",
-            cp,
-        ).strip(" 、丶:：|｜")
-        clean_composer_names.append(cp if len(composer_parts) > 1 else (val or cp))
-
-    composer_str = " / ".join(clean_composer_names)
+    if len(credits) == 1:
+        composer_str = credits[0][1]
+    else:
+        composer_str = " / ".join(f"{k}：{v}" for k, v in credits)
     copyright_str = " / ".join(copyright_parts)
     avg_conf = sum(ln["conf"] for ln in lines) / len(lines)
 
@@ -301,7 +412,7 @@ def parse_song_card_from_lines(lines: list[dict[str, Any]], res_bonus: float = 0
         "card_artist": card_artist,
         "composer": composer_str,
         "copyright": copyright_str,
-        "is_worship_style": len(copyright_indices) > 0,
+        "is_worship_style": has_copyright,
         "title_conf": header_lines[0]["conf"] + (0.15 if res_bonus > 0 else 0.0),
         "score": round(quality_score, 3),
     }
@@ -351,18 +462,34 @@ def _cluster_raw_hits(hits: list[tuple[float, dict[str, Any]]]) -> list[list[tup
     return clusters
 
 
-def _consolidate_cluster(candidates: list[dict[str, Any]]) -> dict[str, Any]:
-    """Combine 1080p high-res reads + multi-frame 480p reads to select crispest Title, Composer, and Copyright."""
-    best_overall = max(candidates, key=lambda c: c["score"])
-    best_title_card = max(candidates, key=lambda c: (c.get("title_conf", 0.0), c["score"]))
-    best_comp_card = max(candidates, key=lambda c: (1 if c["composer"] else 0, c["score"], len(c["composer"])))
-    best_copy_card = max(candidates, key=lambda c: (1 if c["copyright"] else 0, c["score"], len(c["copyright"])))
+def _vote(candidates: list[dict[str, Any]], field: str) -> str:
+    """Group identical (normalised) values, weight by candidate score; tie -> longer string."""
+    groups: dict[str, dict[str, Any]] = {}
+    for c in candidates:
+        val = str(c.get(field) or "").strip()
+        key = re.sub(r"[\W_]+", "", val).lower()
+        if not key:
+            continue
+        sc = float(c.get("score", 0.0))
+        g = groups.setdefault(key, {"sum": 0.0, "best": val, "best_score": float("-inf")})
+        g["sum"] += sc
+        if sc > g["best_score"]:
+            g["best_score"] = sc
+            g["best"] = val
+    if not groups:
+        return ""
+    best = max(groups.values(), key=lambda g: (round(g["sum"], 6), len(g["best"])))
+    return best["best"]
 
+
+def _consolidate_cluster(candidates: list[dict[str, Any]]) -> dict[str, Any]:
+    """Vote across 1080p high-res reads + multi-frame 480p reads for Title, Composer and Copyright."""
+    best_overall = max(candidates, key=lambda c: c["score"])
     return {
-        "title": best_title_card["title"],
+        "title": _vote(candidates, "title") or best_overall["title"],
         "card_artist": best_overall["card_artist"],
-        "composer": best_comp_card["composer"],
-        "copyright": best_copy_card["copyright"],
+        "composer": _vote(candidates, "composer"),
+        "copyright": _vote(candidates, "copyright"),
         "is_worship_style": any(c["is_worship_style"] for c in candidates),
         "score": best_overall["score"],
     }
@@ -465,7 +592,7 @@ def scan_segments_screen_cards(
     hi_url = hi_url or low_url
     assert low_url is not None and hi_url is not None
 
-    ocr_engine, _ = _get_ocr_and_cc()
+    _get_ocr_and_cc()
     enabled_segs = [segments[i] for i in enabled_indices]
     windows = _merge_scan_windows(enabled_segs, lead_in_sec=115.0)
 
@@ -493,10 +620,10 @@ def scan_segments_screen_cards(
             if progress_cb and k_idx % 10 == 0:
                 pct = 25.0 + (k_idx / total_kf) * 45.0
                 progress_cb(pct, f"正在掃描關鍵幀字幕卡 ({k_idx}/{total_kf})...")
-            raw_ocr, _ = ocr_engine(str(kf_path))
+            raw_ocr = _run_ocr(kf_path)
             if not raw_ocr:
                 continue
-            card = parse_song_card_from_lines(_group_ocr_lines(raw_ocr), res_bonus=0.0)
+            card = parse_song_card_from_lines(_group_ocr_lines(raw_ocr, channel_name), res_bonus=0.0)
             if card:
                 raw_hits.append((ts, card))
 
@@ -526,9 +653,9 @@ def scan_segments_screen_cards(
             for c_idx, cl in enumerate(clusters):
                 cands = [card for _, card in cl]
                 for hp in hi_frames.get(c_idx, []):
-                    r_hi, _ = ocr_engine(str(hp))
+                    r_hi = _run_ocr(hp)
                     if r_hi:
-                        hi_card = parse_song_card_from_lines(_group_ocr_lines(r_hi), res_bonus=2.5)
+                        hi_card = parse_song_card_from_lines(_group_ocr_lines(r_hi, channel_name), res_bonus=2.5)
                         if hi_card:
                             cands.append(hi_card)
                 merged_card = _consolidate_cluster(cands)
@@ -559,9 +686,9 @@ def scan_segments_screen_cards(
             for rel_i in unmatched_rel:
                 fb_cands: list[dict[str, Any]] = []
                 for fp in fb_frames.get(rel_i, []):
-                    r_fb, _ = ocr_engine(str(fp))
+                    r_fb = _run_ocr(fp)
                     if r_fb:
-                        c_fb = parse_song_card_from_lines(_group_ocr_lines(r_fb), res_bonus=2.5)
+                        c_fb = parse_song_card_from_lines(_group_ocr_lines(r_fb, channel_name), res_bonus=2.5)
                         if c_fb:
                             fb_cands.append(c_fb)
                 if fb_cands:

@@ -147,10 +147,12 @@ This tool is for personal use. Only download and convert content that you own, t
 
 ## 📦 Third-Party Notices / 第三方元件
 - **YAMNet** (`models/yamnet.onnx`, `models/yamnet_class_map.csv`): audio event classifier by Google, from the [TensorFlow Model Garden](https://github.com/tensorflow/models/tree/master/research/audioset/yamnet), licensed under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0). This repo ships an ONNX-converted copy of the model. The model is not covered by this project's MIT License.
+- **PP-OCRv5 models** (`models/ch_PP-OCRv5_det_mobile.onnx`, `models/ch_PP-OCRv5_rec_mobile.onnx`): text detection / recognition models by [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR), licensed under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0), used through [RapidOCR](https://github.com/RapidAI/RapidOCR) (also Apache 2.0). The ONNX copies are bundled so OCR works offline. They are not covered by this project's MIT License.
 - **Python packages** listed in `requirements.txt` (including [yt-dlp](https://github.com/yt-dlp/yt-dlp), [RapidOCR](https://github.com/RapidAI/RapidOCR), [OpenCC](https://github.com/yichen0831/opencc-python) and [ONNX Runtime](https://github.com/microsoft/onnxruntime)) are installed by `setup.bat` and keep their own licences.
 - **[FFmpeg](https://ffmpeg.org/)** is not bundled; `setup.bat` installs it through `winget`. It keeps its own LGPL/GPL licence.
 
 - **YAMNet**（`models/yamnet.onnx`、`models/yamnet_class_map.csv`）：Google 嘅聲音事件分類模型，出自 [TensorFlow Model Garden](https://github.com/tensorflow/models/tree/master/research/audioset/yamnet)，按 [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0) 授權。本 repo 附帶嘅係轉成 ONNX 格式嘅版本，唔受本專案 MIT License 管轄。
+- **PP-OCRv5 模型**（`models/ch_PP-OCRv5_det_mobile.onnx`、`models/ch_PP-OCRv5_rec_mobile.onnx`）：[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) 嘅文字偵測／辨識模型，按 [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0) 授權，經 [RapidOCR](https://github.com/RapidAI/RapidOCR)（同為 Apache 2.0）使用。ONNX 檔已附帶，OCR 可離線運作，唔受本專案 MIT License 管轄。
 - `requirements.txt` 列出嘅 Python 套件（包括 yt-dlp、RapidOCR、OpenCC、ONNX Runtime）由 `setup.bat` 安裝，各自沿用原本授權。
 - **FFmpeg** 冇附帶喺 repo 入面，由 `setup.bat` 經 `winget` 安裝，沿用佢自己嘅 LGPL／GPL 授權。
 
