@@ -138,5 +138,23 @@ Because your PC runs the engine locally, you can optionally connect your phone s
 
 ---
 
+## ⚠️ Disclaimer / 免責聲明
+This tool is for personal use. Only download and convert content that you own, that is licensed for download, or that the copyright holder has allowed you to keep (for example, your own church's livestream with its permission). You are responsible for following YouTube's Terms of Service and the copyright law where you live. Song and copyright tags read from the screen are a convenience and may be wrong; check them before you share any file.
+
+本工具只供個人使用。請只下載及轉換你自己擁有、明確准許下載，或者版權持有人准你保存嘅內容（例如得到你所屬教會同意嘅崇拜錄影）。遵守 YouTube 服務條款同你所在地嘅版權法例，係使用者自己嘅責任。由畫面讀出嚟嘅歌名同版權資料只係方便用，未必準確，分享任何檔案之前請自己核對。
+
+---
+
+## 📦 Third-Party Notices / 第三方元件
+- **YAMNet** (`models/yamnet.onnx`, `models/yamnet_class_map.csv`): audio event classifier by Google, from the [TensorFlow Model Garden](https://github.com/tensorflow/models/tree/master/research/audioset/yamnet), licensed under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0). This repo ships an ONNX-converted copy of the model. The model is not covered by this project's MIT License.
+- **Python packages** listed in `requirements.txt` (including [yt-dlp](https://github.com/yt-dlp/yt-dlp), [RapidOCR](https://github.com/RapidAI/RapidOCR), [OpenCC](https://github.com/yichen0831/opencc-python) and [ONNX Runtime](https://github.com/microsoft/onnxruntime)) are installed by `setup.bat` and keep their own licences.
+- **[FFmpeg](https://ffmpeg.org/)** is not bundled; `setup.bat` installs it through `winget`. It keeps its own LGPL/GPL licence.
+
+- **YAMNet**（`models/yamnet.onnx`、`models/yamnet_class_map.csv`）：Google 嘅聲音事件分類模型，出自 [TensorFlow Model Garden](https://github.com/tensorflow/models/tree/master/research/audioset/yamnet)，按 [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0) 授權。本 repo 附帶嘅係轉成 ONNX 格式嘅版本，唔受本專案 MIT License 管轄。
+- `requirements.txt` 列出嘅 Python 套件（包括 yt-dlp、RapidOCR、OpenCC、ONNX Runtime）由 `setup.bat` 安裝，各自沿用原本授權。
+- **FFmpeg** 冇附帶喺 repo 入面，由 `setup.bat` 經 `winget` 安裝，沿用佢自己嘅 LGPL／GPL 授權。
+
+---
+
 ## 📄 License
-Released under the [MIT License](LICENSE).
+The code in this repository is released under the [MIT License](LICENSE). Third-party components listed above keep their own licences.
