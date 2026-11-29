@@ -45,7 +45,7 @@ from .metadata import (
     extract_video_id,
     parse_timestamps_from_text,
 )
-from .ocr_cards import cleanup_orphan_ocr_temp, scan_segments_screen_cards
+from .ocr_cards import carry_over_ocr_info, cleanup_orphan_ocr_temp, scan_segments_screen_cards
 from .segmenter import (
     analyze_audio_file,
     build_visual_timeline,
@@ -258,6 +258,7 @@ def _run_one_click_pipeline(job_id: str, payload: dict[str, Any]) -> None:
 
         duration = float(meta.get("duration") or 0.0)
         timeline: list[dict[str, Any]] = prev_state.get("timeline") or []
+        ocr_analysis: dict[str, Any] | None = None
         used_strategy = "single"
 
         if split_mode == "single":
@@ -293,6 +294,7 @@ def _run_one_click_pipeline(job_id: str, payload: dict[str, Any]) -> None:
                 params=split_params,
             )
             used_strategy = "ai"
+            ocr_analysis = analysis
 
         enabled_count = sum(1 for s in segments if s.get("enabled", True))
         raw_t_low = str(meta.get("raw_title") or "").lower()
@@ -308,6 +310,7 @@ def _run_one_click_pipeline(job_id: str, payload: dict[str, Any]) -> None:
                 segments=segments,
                 channel_name=meta.get("artist") or "",
                 progress_cb=lambda p, m: update("ocr", p, m),
+                analysis=ocr_analysis,
             )
 
         target_dir = _resolve_target_folder(base_output_dir, meta.get("album") or meta["title"], enabled_count, subfolder_for_multi)
@@ -624,10 +627,18 @@ def _recompute_segments_sync(vid: str, body: dict[str, Any]) -> dict[str, Any]:
             ch_name = fresh_meta.get("artist") or ch_name
             if not body.get("keep_album") and fresh_meta.get("album"):
                 meta["album"] = fresh_meta["album"]
+        ocr_analysis = None
+        if npz_file.exists():
+            try:
+                with np.load(npz_file) as z:
+                    ocr_analysis = {k: z[k] for k in z.files}
+            except Exception:
+                ocr_analysis = None
         matched = scan_segments_screen_cards(
             youtube_url=meta.get("url") or canonical_yt_url(vid),
             segments=state["segments"],
             channel_name=ch_name,
+            analysis=ocr_analysis,
         )
         state["ocr_matched_count"] = matched
     else:
@@ -636,6 +647,7 @@ def _recompute_segments_sync(vid: str, body: dict[str, Any]) -> dict[str, Any]:
             split_params.update(body["split_params"])
         analysis = analyze_audio_file(audio_path, vdir / "analysis.npz", duration)
         state["timeline"] = build_visual_timeline(analysis)
+        old_segments = state.get("segments") or []
         state["segments"] = compute_segments_from_analysis(
             analysis,
             duration,
@@ -643,6 +655,11 @@ def _recompute_segments_sync(vid: str, body: dict[str, Any]) -> dict[str, Any]:
             base_title=meta.get("title", "Track"),
             params=split_params,
         )
+        carried = carry_over_ocr_info(old_segments, state["segments"])
+        if carried:
+            state["ocr_matched_count"] = carried
+        else:
+            state.pop("ocr_matched_count", None)
         state["split_params"] = split_params
         state["used_strategy"] = "ai"
 

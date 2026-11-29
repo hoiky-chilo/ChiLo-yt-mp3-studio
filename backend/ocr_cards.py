@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import difflib
 import re
 import shutil
 import subprocess
@@ -9,7 +10,13 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Callable
 
+import numpy as np
 import yt_dlp
+
+try:
+    from .segmenter import HOP_SEC
+except Exception:  # pragma: no cover
+    HOP_SEC = 0.48
 
 _ocr_lock = threading.Lock()
 _ocr_engine = None
@@ -21,6 +28,10 @@ _cc_detector = None
 MODELS_DIR = Path(__file__).resolve().parent.parent / "models"
 OCR_DET_MODEL = MODELS_DIR / "ch_PP-OCRv5_det_mobile.onnx"
 OCR_REC_MODEL = MODELS_DIR / "ch_PP-OCRv5_rec_mobile.onnx"
+
+# Parallel keyframe-window ffmpeg jobs thrash on this machine (8 workers: ~45 s/window and dropped keyframes;
+# sequential: ~1 s/window), so scan the windows one at a time.
+STAGE1_WORKERS = 1
 
 # Bottom 80% of the frame (20% -> 100% height): the credit line can sit at ~92-97% height.
 CARD_CROP = "crop=iw*0.86:ih*0.80:iw*0.07:ih*0.20"
@@ -51,6 +62,7 @@ IGNORE_NOISE_RE = re.compile(
     re.IGNORECASE,
 )
 
+_VALUE_STRIP = " 　	:：|｜、丶！!；;,，.。"
 _KEEP_CHAR = ""  # private-use placeholder, untouched by OpenCC
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 
@@ -330,9 +342,29 @@ def _split_meta_fields(txt: str) -> list[tuple[str, str, str]]:
         key = re.sub(r"\s+", "", m.group(0))
         if kind == "cred" and re.fullmatch(r"曲[、/／&]詞?|曲詞", key):
             key = "曲、詞"
-        val = txt[m.end():end].strip(" 　\t:：|｜、丶")
+        val = txt[m.end():end].strip(_VALUE_STRIP)
         fields.append((kind, key, val))
     return fields
+
+
+def _select_header_lines(lines: list[dict[str, Any]], first_meta_idx: int) -> list[dict[str, Any]]:
+    """Header lines (top to bottom) that are vertically contiguous with the credit block.
+    Walk upward from the first meta line; accept a line only while the vertical gap to the line
+    below it is <= ~2x the average line height (so stray lyric lines higher up are ignored)."""
+    cands = [
+        ln for ln in lines[:first_meta_idx]
+        if len(re.sub(r"\W+", "", ln["text"])) >= 1 and not _is_logo_noise_line(ln["text"])
+    ]
+    below = lines[first_meta_idx]
+    picked: list[dict[str, Any]] = []
+    for ln in reversed(cands):
+        avg_h = 0.5 * (float(ln["h"]) + float(below["h"]))
+        if float(below["y"]) - float(ln["y"]) > 2.0 * avg_h:
+            break
+        picked.append(ln)
+        below = ln
+    picked.reverse()
+    return picked
 
 
 def parse_song_card_from_lines(lines: list[dict[str, Any]], res_bonus: float = 0.0) -> dict[str, Any] | None:
@@ -353,10 +385,7 @@ def parse_song_card_from_lines(lines: list[dict[str, Any]], res_bonus: float = 0
         return None
 
     first_meta_idx = min(meta_fields)
-    header_lines = [
-        ln for ln in lines[:first_meta_idx]
-        if len(re.sub(r"\W+", "", ln["text"])) >= 1 and not _is_logo_noise_line(ln["text"])
-    ]
+    header_lines = _select_header_lines(lines, first_meta_idx)
     if not header_lines:
         return None
 
@@ -564,17 +593,236 @@ def _assign_events_to_songs_dp(
     return matched
 
 
+# ---------------------------------------------------------------------------
+# Card-guided boundary refinement (pure helpers, no I/O)
+# ---------------------------------------------------------------------------
+
+SPLIT_MIN_HEAD_SEC = 75.0   # a new card must be >75 s after the segment start ...
+SPLIT_MIN_TAIL_SEC = 60.0   # ... and >60 s before its end to justify a split
+VALLEY_LOOKBACK_SEC = 75.0
+SAME_TITLE_MERGE_GAP_SEC = 45.0
+CONTINUATION_MAX_GAP_SEC = 180.0
+CONTINUATION_MERGE_GAP_SEC = 45.0
+
+
+def _norm_title(title: Any) -> str:
+    return re.sub(r"[\W_]+", "", str(title or "")).lower()
+
+
+def _enabled_idx(segments: list[dict[str, Any]]) -> list[int]:
+    return [i for i, s in enumerate(segments) if s.get("enabled", True)]
+
+
+def find_valley_cut(analysis: dict[str, Any] | None, lo: float, hi: float, hop: float = 0.48) -> float | None:
+    """Time of the quietest / least-singing frame in [lo, hi] (lightly smoothed), or None."""
+    if not analysis or hi <= lo:
+        return None
+    try:
+        sing = np.asarray(analysis["singing"], dtype=float)
+        rms = np.asarray(analysis["rms_db"], dtype=float)
+    except Exception:
+        return None
+    n = min(sing.size, rms.size)
+    if n < 4:
+        return None
+    sing, rms = sing[:n], rms[:n]
+    p5, p95 = np.percentile(rms, 5), np.percentile(rms, 95)
+    rms_n = np.clip((rms - p5) / max(1e-6, p95 - p5), 0.0, 1.0)
+    score = sing + rms_n
+    k = 5
+    score = np.convolve(np.pad(score, (k // 2, k // 2), mode="edge"), np.ones(k) / k, mode="valid")
+    a = max(0, int(lo / hop))
+    b = min(n, int(hi / hop) + 1)
+    if b - a < 1:
+        return None
+    return float((a + int(np.argmin(score[a:b]))) * hop + hop / 2)
+
+
+def split_segments_at_cards(
+    segments: list[dict[str, Any]],
+    events: list[dict[str, Any]],
+    analysis: dict[str, Any] | None = None,
+    hop: float = 0.48,
+) -> int:
+    """Split enabled segments (in place) at card events whose title differs from the previous event's.
+    Returns the number of splits made."""
+    evs = sorted(events, key=lambda e: float(e.get("first_ts", e["timestamp"])))
+    n_split = 0
+    for k, ev in enumerate(evs):
+        if k == 0:
+            continue  # nothing earlier to differ from
+        t = float(ev.get("first_ts", ev["timestamp"]))
+        if _norm_title(ev["card"]["title"]) == _norm_title(evs[k - 1]["card"]["title"]):
+            continue
+        for idx, s in enumerate(segments):
+            if not s.get("enabled", True):
+                continue
+            st, en = float(s["start"]), float(s["end"])
+            if not (st + SPLIT_MIN_HEAD_SEC < t < en - SPLIT_MIN_TAIL_SEC):
+                continue
+            cut = find_valley_cut(analysis, t - VALLEY_LOOKBACK_SEC, t - 2.0, hop)
+            if cut is None:
+                cut = t - 15.0
+            cut = min(max(cut, st + 5.0), en - 5.0)
+            left = dict(s)
+            right = dict(s)
+            left["end"] = round(cut, 1)
+            right["start"] = round(cut, 1)
+            for h in (left, right):
+                h["enabled"] = True
+                h["kind"] = "song"
+                h["source"] = "ai_card_split"
+            segments[idx:idx + 1] = [left, right]
+            n_split += 1
+            break
+    return n_split
+
+
+def merge_same_title_neighbours(segments: list[dict[str, Any]], max_gap: float = SAME_TITLE_MERGE_GAP_SEC) -> int:
+    """Merge consecutive enabled card-titled segments with identical normalised title and a small gap."""
+    merged = 0
+    while True:
+        en = _enabled_idx(segments)
+        hit = None
+        for a, b in zip(en, en[1:]):
+            A, B = segments[a], segments[b]
+            if not (A.get("ocr_matched") and B.get("ocr_matched")):
+                continue
+            if not _norm_title(A.get("title")) or _norm_title(A.get("title")) != _norm_title(B.get("title")):
+                continue
+            if float(B["start"]) - float(A["end"]) <= max_gap:
+                hit = (a, b)
+                break
+        if not hit:
+            return merged
+        a, b = hit
+        A, B = segments[a], segments[b]
+        A["end"] = B["end"]
+        for f in ("composer", "copyright"):
+            if not A.get(f) and B.get(f):
+                A[f] = B[f]
+        del segments[b]
+        merged += 1
+
+
+def _is_lyric_line(text: str) -> bool:
+    if KEY_RE.search(text) or COPYRIGHT_LINE_RE.search(text):
+        return False
+    return len(_CJK_RE.findall(text)) >= 4 or len(re.findall(r"[A-Za-z]", text)) >= 12
+
+
+def _lyric_set(frame_texts: list[tuple[float, list[str]]], t0: float, t1: float) -> set[str]:
+    out: set[str] = set()
+    for ts, lines in frame_texts:
+        if t0 <= ts <= t1:
+            for ln in lines:
+                if _is_lyric_line(ln):
+                    norm = re.sub(r"[\W_]+", "", ln).lower()
+                    if norm:
+                        out.add(norm)
+    return out
+
+
+def lyric_lines_match(a: str, b: str) -> bool:
+    if a == b:
+        return True
+    short, long_ = (a, b) if len(a) <= len(b) else (b, a)
+    if len(short) >= 6 and short in long_:
+        return True
+    sm = difflib.SequenceMatcher(None, a, b)
+    return sm.real_quick_ratio() >= 0.8 and sm.quick_ratio() >= 0.8 and sm.ratio() >= 0.8
+
+
+def lyrics_overlap(set_a: set[str], set_b: set[str]) -> bool:
+    for x in set_b:
+        for y in set_a:
+            if lyric_lines_match(y, x):
+                return True
+    return False
+
+
+def apply_continuations(
+    segments: list[dict[str, Any]],
+    frame_texts: list[tuple[float, list[str]]],
+    max_gap: float = CONTINUATION_MAX_GAP_SEC,
+    merge_gap: float = CONTINUATION_MERGE_GAP_SEC,
+) -> int:
+    """Untitled segment B following titled A that shares on-screen lyric lines with A is the same song.
+    Gap <= merge_gap: merge B into A; otherwise copy A's metadata onto B."""
+    n = 0
+    i = 0
+    while True:
+        en = _enabled_idx(segments)
+        if i >= len(en) - 1:
+            return n
+        a, b = en[i], en[i + 1]
+        A, B = segments[a], segments[b]
+        if B.get("ocr_matched") or not A.get("ocr_matched") or not A.get("title"):
+            i += 1
+            continue
+        gap = float(B["start"]) - float(A["end"])
+        if gap > max_gap:
+            i += 1
+            continue
+        la = _lyric_set(frame_texts, float(A["start"]), float(A["end"]))
+        lb = _lyric_set(frame_texts, float(B["start"]), float(B["end"]))
+        if not (la and lb and lyrics_overlap(la, lb)):
+            i += 1
+            continue
+        n += 1
+        if gap <= merge_gap:
+            A["end"] = B["end"]
+            del segments[b]
+            # stay on the same A: it may absorb the next segment too
+        else:
+            for f in ("title", "composer", "copyright", "artist"):
+                if A.get(f):
+                    B[f] = A[f]
+            B["ocr_matched"] = True
+            B["source"] = "ai_continuation"
+            i += 1
+
+
+def carry_over_ocr_info(old_segments: list[dict[str, Any]], new_segments: list[dict[str, Any]]) -> int:
+    """Copy OCR titles from old segments onto re-split new ones (best overlap >= 50% of the new duration)."""
+    olds = [o for o in old_segments or [] if o.get("ocr_matched")]
+    n = 0
+    for s in new_segments:
+        if not s.get("enabled", True):
+            continue
+        st, en = float(s["start"]), float(s["end"])
+        dur = en - st
+        if dur <= 0:
+            continue
+        best, best_ov = None, 0.0
+        for o in olds:
+            ov = min(en, float(o["end"])) - max(st, float(o["start"]))
+            if ov > best_ov:
+                best, best_ov = o, ov
+        if best is not None and best_ov >= 0.5 * dur:
+            for f in ("title", "composer", "copyright", "artist"):
+                if best.get(f) is not None:
+                    s[f] = best[f]
+            s["ocr_matched"] = True
+            n += 1
+    return n
+
+
 def scan_segments_screen_cards(
     youtube_url: str,
     segments: list[dict[str, Any]],
     channel_name: str = "",
     progress_cb: Callable[[float, str], None] | None = None,
+    analysis: dict[str, Any] | None = None,
 ) -> int:
     """
     Two-Stage Coarse-to-Fine Screen Song-Card Recognizer:
       Stage 1: 480p H.264 keyframe-only (-skip_frame nokey) full-window scan -> catches mid-song & pre-song cards.
       Stage 2: 1080p precision re-read on detected card timestamps -> eliminates dense CJK stroke errors (e.g. 應 vs 惠).
       Stage 3: Global DP assignment + targeted 1080p intro fallback for brief 2.5s TV animations (e.g. Chill Club).
+      Stage 4 (only when >=2 cards were found): card-guided boundary refinement - split at new cards,
+      merge same-title neighbours, and continue titles across lyric-matching untitled segments.
+      `segments` may be modified IN PLACE (items inserted / deleted).
       All temporary JPEGs are automatically purged upon exit (0 KB SSD residue).
     """
     cleanup_orphan_ocr_temp()
@@ -604,16 +852,32 @@ def scan_segments_screen_cards(
             progress_cb(12.0, f"正在快掃 {len(windows)} 段音樂區關鍵幀...")
 
         all_keyframes: list[tuple[float, Path]] = []
-        with ThreadPoolExecutor(max_workers=min(8, max(1, len(windows)))) as pool:
+        with ThreadPoolExecutor(max_workers=min(STAGE1_WORKERS, max(1, len(windows)))) as pool:
             win_futs = {
                 pool.submit(_extract_window_keyframes, low_url, w_st, w_en, tmp_path / f"w{idx}"): idx
                 for idx, (w_st, w_en) in enumerate(windows)
             }
+            failed_wins: list[tuple[float, float, int]] = []
             for fut in as_completed(win_futs):
-                all_keyframes.extend(fut.result())
+                kfs = fut.result()
+                if kfs:
+                    all_keyframes.extend(kfs)
+                else:
+                    w_st, w_en = windows[win_futs[fut]]
+                    failed_wins.append((w_st, w_en, win_futs[fut]))
+        # Remote streams occasionally time out under parallel load: retry empty windows once (sequentially-ish)
+        if failed_wins:
+            with ThreadPoolExecutor(max_workers=min(3, len(failed_wins))) as pool:
+                retry = [
+                    pool.submit(_extract_window_keyframes, low_url, w_st, w_en, tmp_path / f"r{idx}")
+                    for w_st, w_en, idx in failed_wins
+                ]
+                for fut in retry:
+                    all_keyframes.extend(fut.result())
 
         all_keyframes.sort(key=lambda x: x[0])
         raw_hits: list[tuple[float, dict[str, Any]]] = []
+        frame_texts: list[tuple[float, list[str]]] = []
         total_kf = max(1, len(all_keyframes))
 
         for k_idx, (ts, kf_path) in enumerate(all_keyframes):
@@ -623,9 +887,12 @@ def scan_segments_screen_cards(
             raw_ocr = _run_ocr(kf_path)
             if not raw_ocr:
                 continue
-            card = parse_song_card_from_lines(_group_ocr_lines(raw_ocr, channel_name), res_bonus=0.0)
+            grouped = _group_ocr_lines(raw_ocr, channel_name)
+            card = parse_song_card_from_lines(grouped, res_bonus=0.0)
             if card:
                 raw_hits.append((ts, card))
+            elif grouped:
+                frame_texts.append((ts, [ln["text"] for ln in grouped]))
 
         clusters = _cluster_raw_hits(raw_hits)
 
@@ -660,7 +927,22 @@ def scan_segments_screen_cards(
                             cands.append(hi_card)
                 merged_card = _consolidate_cluster(cands)
                 mid_ts = 0.5 * (cl[0][0] + cl[-1][0])
-                events.append({"timestamp": mid_ts, "card": merged_card})
+                events.append({
+                    "timestamp": mid_ts,
+                    "first_ts": cl[0][0],
+                    "last_ts": cl[-1][0],
+                    "card": merged_card,
+                })
+
+        # Stage 3a: card-guided splitting of segments (card-driven videos only)
+        card_driven = len(events) >= 2
+        if card_driven:
+            for s_ in segments:
+                if s_.get("enabled", True):
+                    s_.pop("ocr_matched", None)
+            if split_segments_at_cards(segments, events, analysis, HOP_SEC):
+                enabled_indices = [i for i, s_ in enumerate(segments) if s_.get("enabled", True)]
+                enabled_segs = [segments[i] for i in enabled_indices]
 
         # Stage 3: Global DP matching + short-animation fallback for unmatched segments (e.g. Chill Club 2.5s cards)
         assigned = _assign_events_to_songs_dp(enabled_segs, events)
@@ -694,7 +976,6 @@ def scan_segments_screen_cards(
                 if fb_cands:
                     assigned[rel_i] = {"timestamp": enabled_segs[rel_i]["start"], "card": _consolidate_cluster(fb_cands)}
 
-        enriched_count = 0
         for rel_i, ev in assigned.items():
             seg = segments[enabled_indices[rel_i]]
             best_card = ev["card"]
@@ -713,6 +994,9 @@ def scan_segments_screen_cards(
                 seg["artist"] = best_card["card_artist"]
 
             seg["ocr_matched"] = True
-            enriched_count += 1
 
-    return enriched_count
+    if not card_driven:
+        return len(assigned)
+    merge_same_title_neighbours(segments)
+    apply_continuations(segments, frame_texts)
+    return sum(1 for s_ in segments if s_.get("enabled", True) and s_.get("ocr_matched"))
