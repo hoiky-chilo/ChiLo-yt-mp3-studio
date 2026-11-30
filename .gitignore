@@ -16,3 +16,7 @@ Thumbs.db
 *.log
 .vscode/
 .idea/
+
+# Private song memory (may hold lyric lines)
+song_memory.json
+song_memory.json.*.tmp

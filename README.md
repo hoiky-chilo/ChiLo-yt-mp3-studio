@@ -29,6 +29,7 @@
    - Double-click **`setup.bat`**.
    - It automatically checks (and installs via Windows `winget` if missing) **Python 3.12** and **FFmpeg**, sets up lightweight Python packages, creates a **Desktop Shortcut (`ChiLo YT-MP3 Studio`)**, starts the background engine silently, and opens the `extension` folder for you!
    - **Deno** (or Node.js) is also installed if missing: yt-dlp uses it to talk to YouTube reliably. Each video is fetched from YouTube only once; re-splits and re-scans reuse the local cache.
+   - **Song memory**: songs with no title card on screen are named from their on-screen lyrics, using songs learned from earlier title cards and your own title edits (offline, CPU only). See [docs/SONG_DB.md](docs/SONG_DB.md).
 3. **Load the Chrome / Edge Extension (One-Time Only)**:
    - Open Chrome and type `chrome://extensions` in the address bar (or `edge://extensions` on Edge).
    - Toggle ON **"Developer mode"** at the top-right corner.
@@ -100,6 +101,7 @@ Because your PC runs the engine locally, you can optionally connect your phone s
    - 雙擊資料夾入面嘅 **`setup.bat`**。
    - 腳本會自動檢查你部電腦有冇 `Python` 同 `FFmpeg`（如果未裝，會自動經 Windows 內建 `winget` 幫你裝埋），自動裝齊輕量套件、喺桌面建立 **`ChiLo YT-MP3 Studio` 捷徑**、啟動背景引擎，並自動彈開 `extension` 資料夾！
    - 亦會自動裝 **Deno**（或 Node.js），yt-dlp 靠佢穩定同 YouTube 溝通。每條片只會向 YouTube 攞一次，之後重新分段、重新掃歌名卡都用本機快取。
+   - **歌曲記憶**：冇歌名卡嘅歌，會用畫面歌詞同以前讀過嘅歌名卡、你自己改過嘅歌名比對，自動補返歌名（離線、淨用 CPU）。詳情見 [docs/SONG_DB.md](docs/SONG_DB.md)。
 3. **喺 Chrome 載入插件（只需做一次）**：
    - 打開 Chrome，喺網址列輸入 `chrome://extensions` 按 Enter（用 Edge 就打 `edge://extensions`）。
    - 開啟右上角 **「開發者模式 (Developer mode)」**。

@@ -186,6 +186,7 @@ def _download_or_reuse_youtube(
     ydl_opts: dict[str, Any] = {
         **base_ydl_opts(),
         "format": "bestaudio/best",
+        "noprogress": True,
         "outtmpl": str(vdir / "source.%(ext)s"),
         "progress_hooks": [ydl_hook],
     }
@@ -317,6 +318,8 @@ def _run_one_click_pipeline(job_id: str, payload: dict[str, Any]) -> None:
                 progress_cb=lambda p, m: update("ocr", p, m),
                 analysis=ocr_analysis,
                 cache_dir=vdir,
+                video_id=vid,
+                video_title=str(meta.get("raw_title") or meta.get("title") or ""),
             )
 
         target_dir = _resolve_target_folder(base_output_dir, meta.get("album") or meta["title"], enabled_count, subfolder_for_multi)
@@ -655,6 +658,8 @@ def _recompute_segments_sync(vid: str, body: dict[str, Any]) -> dict[str, Any]:
             channel_name=ch_name,
             analysis=ocr_analysis,
             cache_dir=_video_cache_dir(vid),
+            video_id=vid,
+            video_title=str(meta.get("raw_title") or meta.get("title") or ""),
         )
         state["ocr_matched_count"] = matched
     else:
@@ -697,6 +702,38 @@ async def handle_recompute(request: web.Request) -> web.Response:
         return web.json_response({"ok": False, "error": str(exc)}, status=400)
 
 
+def _learn_from_user_edits(
+    vid: str, vdir: Path, meta: dict[str, Any], prev_segments: list[dict[str, Any]], segments: list[dict[str, Any]]
+) -> None:
+    """Song memory: remember songs the user titled or re-titled by hand (needs cached OCR frames). Never raises."""
+    try:
+        if not (vdir / "ocr_frames.json").exists():
+            return
+        from . import song_memory
+
+        video_title = str(meta.get("raw_title") or meta.get("title") or "")
+        channel = str(meta.get("artist") or "")
+        for seg in segments:
+            if not isinstance(seg, dict) or not seg.get("enabled", True) or seg.get("kind", "song") != "song":
+                continue
+            title = str(seg.get("title") or "").strip()
+            if not title:
+                continue
+            start, end = float(seg.get("start", 0.0)), float(seg.get("end", 0.0))
+            prev = next((p for p in prev_segments if abs(float(p.get("start", -1e9)) - start) <= 2.0), None)
+            edited = prev is not None and str(prev.get("title") or "").strip() != title
+            untracked = not seg.get("ocr_matched") and not seg.get("memory_matched")
+            if not (edited or untracked):
+                continue
+            lines = song_memory.video_lyric_lines(vdir, start, end, channel)
+            song_memory.remember_song(
+                title, seg.get("composer", ""), seg.get("copyright", ""), seg.get("artist", ""),
+                lines, "user", vid, video_title,
+            )
+    except Exception:
+        pass
+
+
 def _reexport_sync(vid: str, body: dict[str, Any]) -> dict[str, Any]:
     vdir = _video_cache_dir(vid)
     state = _load_video_state(vid)
@@ -735,6 +772,7 @@ def _reexport_sync(vid: str, body: dict[str, Any]) -> dict[str, Any]:
         previous_files=state.get("exported_files"),
         replace_previous=replace_previous,
     )
+    _learn_from_user_edits(vid, vdir, meta, state.get("segments") or [], segments)
 
     state.update({
         "meta": meta,
@@ -817,6 +855,12 @@ async def handle_track_file(request: web.Request) -> web.Response:
     return web.FileResponse(path=p, headers=headers)
 
 
+async def handle_song_memory_stats(request: web.Request) -> web.Response:
+    from . import song_memory
+
+    return web.json_response({"ok": True, **song_memory.stats()})
+
+
 async def handle_index(request: web.Request) -> web.Response:
     idx = WEB_DIR / "index.html"
     if idx.exists():
@@ -855,6 +899,7 @@ def create_app() -> web.Application:
     app.router.add_get("/", handle_index)
     app.router.add_get("/auto={tail:.*}", handle_missing_qmark_redirect)
     app.router.add_get("/api/status", handle_status)
+    app.router.add_get("/api/song-memory/stats", handle_song_memory_stats)
     app.router.add_post("/api/shutdown", handle_shutdown)
     app.router.add_post("/api/clear-cache", handle_clear_cache)
     app.router.add_post("/api/settings", handle_save_settings)

@@ -1112,6 +1112,58 @@ def _hi_res_ocr(
     return result
 
 
+def _apply_song_memory(
+    segments: list[dict[str, Any]],
+    frame_texts: list[tuple[float, list[str]]],
+    channel_name: str,
+    video_id: str,
+    video_title: str,
+) -> int:
+    """Song memory: name untitled song segments by their on-screen lyrics, then learn the card-titled ones.
+    Returns the number of segments named from memory. Never raises (memory is optional)."""
+    n = 0
+    try:
+        from . import song_memory  # lazy: avoids a circular import
+
+        for seg in segments:
+            if not seg.get("enabled", True) or seg.get("ocr_matched"):
+                continue
+            if seg.get("kind", "song") != "song":
+                continue
+            lines = song_memory.lyric_lines_in_range(frame_texts, float(seg["start"]), float(seg["end"]), CONTINUATION_EDGE_TRIM_SEC)
+            hit = song_memory.match_lyrics(lines) if lines else None
+            if not hit or not hit.get("title"):
+                continue
+            seg["title"] = hit["title"]
+            for f in ("composer", "copyright"):
+                if hit.get(f):
+                    seg[f] = hit[f]
+            if hit.get("copyright"):
+                seg["artist"] = hit["copyright"]
+            elif channel_name:
+                seg["artist"] = channel_name
+            seg["memory_matched"] = True
+            seg["source_title"] = "memory"
+            seg["memory_score"] = round(float(hit["containment"]), 2)
+            n += 1
+    except Exception:
+        pass
+    try:
+        from . import song_memory
+
+        for seg in segments:
+            if not seg.get("enabled", True) or not seg.get("ocr_matched") or seg.get("memory_matched"):
+                continue
+            lines = song_memory.lyric_lines_in_range(frame_texts, float(seg["start"]), float(seg["end"]), CONTINUATION_EDGE_TRIM_SEC)
+            song_memory.remember_song(
+                seg.get("title", ""), seg.get("composer", ""), seg.get("copyright", ""), seg.get("artist", ""),
+                lines, "card", video_id, video_title,
+            )
+    except Exception:
+        pass
+    return n
+
+
 def scan_segments_screen_cards(
     youtube_url: str,
     segments: list[dict[str, Any]],
@@ -1119,6 +1171,8 @@ def scan_segments_screen_cards(
     progress_cb: Callable[[float, str], None] | None = None,
     analysis: dict[str, Any] | None = None,
     cache_dir: Path | None = None,
+    video_id: str = "",
+    video_title: str = "",
 ) -> int:
     """
     Two-Stage Coarse-to-Fine Screen Song-Card Recognizer:
@@ -1283,6 +1337,9 @@ def scan_segments_screen_cards(
             for s_ in segments:
                 if s_.get("enabled", True):
                     s_.pop("ocr_matched", None)
+                    if s_.pop("memory_matched", None):
+                        s_.pop("memory_score", None)
+                        s_.pop("source_title", None)
             if split_segments_at_cards(segments, events, analysis, HOP_SEC):
                 enabled_indices = [i for i, s_ in enumerate(segments) if s_.get("enabled", True)]
                 enabled_segs = [segments[i] for i in enabled_indices]
@@ -1338,7 +1395,9 @@ def scan_segments_screen_cards(
             seg["ocr_matched"] = True
 
     if not card_driven:
-        return len(assigned)
+        n_mem = _apply_song_memory(segments, frame_texts, channel_name, video_id, video_title)
+        return len(assigned) + n_mem
     merge_same_title_neighbours(segments)
     apply_continuations(segments, frame_texts)
-    return sum(1 for s_ in segments if s_.get("enabled", True) and s_.get("ocr_matched"))
+    _apply_song_memory(segments, frame_texts, channel_name, video_id, video_title)
+    return sum(1 for s_ in segments if s_.get("enabled", True) and (s_.get("ocr_matched") or s_.get("memory_matched")))
