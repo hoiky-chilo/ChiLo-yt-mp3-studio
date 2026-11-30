@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import difflib
 import json
 import os
@@ -73,12 +74,42 @@ _KEEP_CHAR = ""  # private-use placeholder, untouched by OpenCC
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 
 
+_ACTIVE_TMP_DIRS: set[str] = set()
+_active_tmp_lock = threading.Lock()
+ORPHAN_TMP_MIN_AGE_SEC = 6 * 3600
+
+
+@contextlib.contextmanager
+def _registered_tmp(tmp_dir: str):
+    """Mark an OCR temp folder as in use so cleanup_orphan_ocr_temp() leaves it alone."""
+    key = str(Path(tmp_dir).resolve())
+    with _active_tmp_lock:
+        _ACTIVE_TMP_DIRS.add(key)
+    try:
+        yield
+    finally:
+        with _active_tmp_lock:
+            _ACTIVE_TMP_DIRS.discard(key)
+
+
 def cleanup_orphan_ocr_temp() -> None:
-    """Remove any leftover ytmp3_ocr_* folders in OS temp dir from interrupted runs."""
+    """Remove leftover ytmp3_ocr_* folders in OS temp dir from interrupted runs.
+    Runs from the frequently polled status endpoint, so it must never touch a folder a scan is still
+    using: folders registered as active in this process, and any folder younger than 6 h (a scan in
+    another process), are kept."""
     tmp_root = Path(tempfile.gettempdir())
+    now = time.time()
+    with _active_tmp_lock:
+        active = set(_ACTIVE_TMP_DIRS)
     for p in tmp_root.glob("ytmp3_ocr_*"):
-        if p.is_dir():
-            shutil.rmtree(p, ignore_errors=True)
+        try:
+            if not p.is_dir() or str(p.resolve()) in active:
+                continue
+            if now - p.stat().st_mtime < ORPHAN_TMP_MIN_AGE_SEC:
+                continue
+        except OSError:
+            continue
+        shutil.rmtree(p, ignore_errors=True)
 
 
 def _build_engine():
@@ -1074,7 +1105,7 @@ def _hi_res_ocr(
                     futs[pool.submit(_grab_cropped_frame, hi_url, ts, fp, q)] = (key, q, fp)
                 for fut in as_completed(futs):
                     key, q, fp = futs[fut]
-                    if fut.result():
+                    if fut.result() and fp.exists():
                         raw = _ocr_frame(fp)
                         cache.hi[f"{key}|{q}"] = _ocr_to_json(raw)
                         result[(key, q)] = _ocr_from_json(cache.hi[f"{key}|{q}"])
@@ -1124,7 +1155,7 @@ def scan_segments_screen_cards(
             url_state.update(done=True, low=low, hi=hi)
         return url_state["low"], url_state["hi"]
 
-    with tempfile.TemporaryDirectory(prefix="ytmp3_ocr_") as tmp_dir:
+    with tempfile.TemporaryDirectory(prefix="ytmp3_ocr_") as tmp_dir, _registered_tmp(tmp_dir):
         tmp_path = Path(tmp_dir)
 
         # Stage 1: 480p keyframes across music windows; windows already covered by the cache are not re-fetched
@@ -1172,10 +1203,16 @@ def scan_segments_screen_cards(
         # OCR the new keyframes once and remember the raw results (also for frames with no text)
         new_keyframes.sort(key=lambda x: x[0])
         total_new = max(1, len(new_keyframes))
+        lost_ts: list[float] = []
         for n_idx, (ts, kf_path) in enumerate(new_keyframes):
             if progress_cb and n_idx % 10 == 0:
                 progress_cb(25.0 + (n_idx / total_new) * 20.0, f"正在辨識新關鍵幀 ({n_idx}/{total_new})...")
+            if not kf_path.exists():  # never cache a lost frame as "no text"
+                lost_ts.append(ts)
+                continue
             cache.low_frames[round(ts, 2)] = _ocr_to_json(_ocr_frame(kf_path))
+        if lost_ts:  # leave windows with lost frames uncovered so a later scan fetches them again
+            done_pieces = [p for p in done_pieces if not any(p[0] <= t <= p[1] for t in lost_ts)]
         if done_pieces:
             cache.low_windows = _merge_intervals(cache.low_windows + done_pieces)
         if new_keyframes or done_pieces:
