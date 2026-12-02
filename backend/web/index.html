@@ -52,6 +52,22 @@
     }
     .seg-times { display: grid; grid-template-columns: 28px 1fr 1fr 34px; gap: 6px; align-items: center; margin-bottom: 6px; }
     .seg-meta { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 6px; }
+    .pl-box {
+      margin-top: 10px; background: #131d31; border: 1px solid var(--border);
+      border-radius: 10px; padding: 10px;
+    }
+    .pl-list {
+      max-height: 250px; overflow-y: auto; margin: 8px 0;
+      display: flex; flex-direction: column; gap: 5px;
+    }
+    .pl-row {
+      display: flex; align-items: center; gap: 8px; padding: 6px 8px;
+      background: #0b1220; border: 1px solid #1e293b; border-radius: 7px; font-size: 13px;
+    }
+    .pl-row.unavail { opacity: 0.45; }
+    .pl-num { color: #34d399; font-weight: 700; font-size: 12px; min-width: 26px; }
+    .pl-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .pl-dur { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
     @media (max-width: 560px) {
       .pc-only { display: none !important; }
       .seg-meta { grid-template-columns: 1fr; }
@@ -70,9 +86,9 @@
     <div class="sub" data-w="sub">支援電腦及手機遙距轉檔、自動踢走講道／主持講嘢／純音樂、畫面歌名辨識、逐首試聽同直拉 MP3。</div>
 
     <div class="card">
-      <label data-w="url_lbl">YouTube 影片網址</label>
+      <label data-w="url_lbl">YouTube 影片或歌單網址</label>
       <div class="row">
-        <input type="text" id="url" placeholder="https://www.youtube.com/watch?v=...">
+        <input type="text" id="url" placeholder="https://www.youtube.com/watch?v=... 或 /playlist?list=...">
         <button class="btn" id="btnPaste" data-w="paste">📋 貼上</button>
       </div>
 
@@ -107,6 +123,21 @@
       </div>
 
       <button class="btn btn-primary" id="btnGo" data-w="go">🎵 一鍵直出 MP3</button>
+
+      <div id="plActionRow" class="row" style="display:none; margin-top:8px; flex-wrap:wrap;">
+        <button class="btn btn-blue" id="btnPlFull" style="flex:1; display:none;" data-w="pl_full_btn">📚 一鍵下載成個歌單</button>
+        <button class="btn" id="btnPlPreview" style="flex:1;" data-w="pl_prev_btn">🔍 預覽歌單／揀歌</button>
+      </div>
+
+      <div id="plPickerBox" class="pl-box" style="display:none;">
+        <div class="row" style="justify-content:space-between; flex-wrap:wrap;">
+          <strong id="plHeadTitle" style="font-size:13.5px;">📚 Playlist</strong>
+          <button class="btn" id="btnPlToggleAll" style="padding:4px 9px; font-size:12px;" data-w="pl_toggle">全選 / 反選</button>
+        </div>
+        <div id="plSubMeta" style="font-size:12px; color:#94a3b8; margin-top:3px;"></div>
+        <div id="plList" class="pl-list"></div>
+        <button class="btn btn-primary" id="btnPlDownloadSel" style="margin-top:4px;"></button>
+      </div>
 
       <div id="progBox" style="display:none;">
         <div class="bar-bg"><div class="bar-fill" id="barFill"></div></div>
@@ -152,39 +183,112 @@
     const WDICT = {
       zh: {
         lang_btn: "🌐 EN", clear: "清快取",
-        sub: "支援電腦及手機遙距轉檔、自動踢走講道／主持講嘢／純音樂、畫面歌名辨識、逐首試聽同直拉 MP3。",
-        url_lbl: "YouTube 影片網址", paste: "📋 貼上", q_lbl: "MP3 音質", sm_lbl: "分段剪輯模式",
+        sub: "支援單片、崇拜及歌單一鍵轉檔：自動踢走講道／主持講嘢／純音樂、畫面歌名辨識、歌單揀歌同直拉 MP3。",
+        url_lbl: "YouTube 影片或歌單網址", paste: "📋 貼上", q_lbl: "MP3 音質", sm_lbl: "分段剪輯模式（單片適用）",
         sm_auto: "智能切歌 (章節 / AI)", sm_single: "整段單一 MP3", sm_ai: "強制 AI 認歌濾講嘢",
         dir_lbl: "本機儲存資料夾（同時自動存一份喺主機）", pick: "📂 揀", open: "📁 開",
-        go: "🎵 一鍵直出 MP3", zip: "📦 全部打包下載 (.zip)", save_phone: "⬇️ 存落裝置",
+        go: "🎵 一鍵直出 MP3", go_single_in_pl: "🎵 一鍵直出當前單片 MP3", go_pl: "📚 一鍵下載成個歌單 MP3",
+        pl_full_btn: "📚 一鍵下載成個歌單", pl_prev_btn: "🔍 預覽歌單／揀歌", pl_loading: "⏳ 讀取歌單曲目中...",
+        pl_toggle: "全選 / 反選", pl_dl_sel: "📚 下載已選 {n} 首單曲 MP3", pl_meta: "共 {n} 首可下載單曲",
+        pl_unavail_note: "（另有 {u} 首私人／已刪除自動略過）", pl_trunc_note: "（已達單次 {m} 首上限）",
+        pl_unavail_tag: "[私人/無法播放]",
+        zip: "📦 全部打包下載 (.zip)", save_phone: "⬇️ 存落裝置",
         ed_sum: "🎛️ 切歌點或歌名想執？點此展開微調（1 秒免重載重切）",
         min_s: "最短歌曲秒數", sp_th: "講嘢過濾門檻", re_ai: "🔄 按新參數重算切歌點",
         ocr: "🔍 讀畫面歌名/版權", reexport: "⚡ 免重載極速重新輸出 MP3",
-        done_n: "✅ 已完成 {n} 首 MP3", confirm_clear: "確定清空本機快取釋放空間？",
+        done_n: "✅ 已完成 {n} 首 MP3", done_pl: "✅ 歌單《{t}》已完成 {n} 首 MP3", confirm_clear: "確定清空本機快取釋放空間？",
         ph_t: "歌曲名稱 (Title)", ph_a: "歌手 (Artist)", ph_al: "專輯 (Album)", ph_c: "曲、詞 (Composer)", ph_p: "版權 (Copyright)"
       },
       en: {
         lang_btn: "🌐 繁", clear: "Clear",
-        sub: "Desktop & mobile YouTube to MP3 studio: auto-skips sermons/MC/instrumental BGM, reads screen song titles, preview & download.",
-        url_lbl: "YouTube Video URL", paste: "📋 Paste", q_lbl: "MP3 Quality", sm_lbl: "Split Mode",
+        sub: "Desktop & mobile YouTube video + playlist MP3 studio: skips sermons/MC/BGM, screen title OCR, playlist song picker & download.",
+        url_lbl: "YouTube Video or Playlist URL", paste: "📋 Paste", q_lbl: "MP3 Quality", sm_lbl: "Split Mode (Single Video)",
         sm_auto: "Smart Split (Chapters / AI)", sm_single: "Full Video (Single MP3)", sm_ai: "Force AI Song Split",
         dir_lbl: "Host Save Folder (also saved locally on PC)", pick: "📂 Browse", open: "📁 Open",
-        go: "🎵 1-Click Direct MP3", zip: "📦 Download All (.zip)", save_phone: "⬇️ Download",
+        go: "🎵 1-Click Direct MP3", go_single_in_pl: "🎵 1-Click Current Video MP3", go_pl: "📚 1-Click Full Playlist MP3",
+        pl_full_btn: "📚 Download Full Playlist", pl_prev_btn: "🔍 Preview / Pick Songs", pl_loading: "⏳ Loading playlist...",
+        pl_toggle: "Toggle All", pl_dl_sel: "📚 Download Selected ({n}) MP3s", pl_meta: "{n} playable track(s)",
+        pl_unavail_note: " ({u} private/deleted skipped)", pl_trunc_note: " (capped at {m})",
+        pl_unavail_tag: "[Unavailable]",
+        zip: "📦 Download All (.zip)", save_phone: "⬇️ Download",
         ed_sum: "🎛️ Fine-Tune Cuts or Song Titles (1s Instant Re-Export)",
         min_s: "Min Song Sec", sp_th: "Speech Filter", re_ai: "🔄 Recompute Cuts",
         ocr: "🔍 Read Screen Titles", reexport: "⚡ Instant Re-Export MP3s",
-        done_n: "✅ Completed {n} MP3(s)", confirm_clear: "Clear all cached audio files?",
+        done_n: "✅ Completed {n} MP3(s)", done_pl: "✅ Playlist \"{t}\" — {n} MP3(s) Ready", confirm_clear: "Clear all cached audio files?",
         ph_t: "Song Title", ph_a: "Artist / Ministry", ph_al: "Album", ph_c: "Composer / Lyricist", ph_p: "Copyright"
       }
     };
     let wLang = localStorage.getItem("ytmp3_lang") || ((navigator.language||"").toLowerCase().startsWith("zh") ? "zh" : "en");
     let curState = null;
+    let curPlaylist = null;
+    let pollTimer = null;
     const $ = (id) => document.getElementById(id);
     const wt = (k) => (WDICT[wLang] || WDICT.zh)[k] || k;
+
+    function parseUrlKind(raw) {
+      const mUrl = String(raw || "").match(/https?:\/\/[^\s<>"']+/);
+      const clean = mUrl ? mUrl[0] : String(raw || "").trim();
+      if (!clean) return { valid: false, isPurePlaylist: false, hasUserPlaylist: false, videoId: null, playlistId: null };
+      try {
+        const u = new URL(clean);
+        const host = u.hostname.toLowerCase();
+        if (!host.includes("youtube.com") && !host.includes("youtu.be")) {
+          return { valid: false, isPurePlaylist: false, hasUserPlaylist: false, videoId: null, playlistId: null };
+        }
+        let vid = null;
+        if (host.includes("youtu.be")) {
+          const seg = u.pathname.replace(/^\/+/, "").split("/")[0];
+          if (/^[A-Za-z0-9_-]{11}$/.test(seg)) vid = seg;
+        } else {
+          const qv = u.searchParams.get("v");
+          if (qv && /^[A-Za-z0-9_-]{11}$/.test(qv)) vid = qv;
+          else {
+            const parts = u.pathname.split("/").filter(Boolean);
+            if (parts.length >= 2 && ["shorts", "live", "embed", "v"].includes(parts[0]) && /^[A-Za-z0-9_-]{11}$/.test(parts[1])) {
+              vid = parts[1];
+            }
+          }
+        }
+        const list = u.searchParams.get("list");
+        const pid = list && /^[A-Za-z0-9_-]{2,128}$/.test(list) ? list : null;
+        const isMix = !pid || ["WL", "LL", "LM"].includes(pid) || (pid.startsWith("RD") && !pid.startsWith("RDCLAK"));
+        return {
+          valid: Boolean(vid || pid),
+          videoId: vid,
+          playlistId: pid,
+          isPurePlaylist: Boolean(pid && !vid),
+          hasUserPlaylist: Boolean(pid && !isMix),
+        };
+      } catch {
+        return { valid: false, isPurePlaylist: false, hasUserPlaylist: false, videoId: null, playlistId: null };
+      }
+    }
+
+    function updateUrlModeUI(resetPicker = false) {
+      if (resetPicker) {
+        curPlaylist = null;
+        $("plPickerBox").style.display = "none";
+      }
+      const info = parseUrlKind($("url").value);
+      if (info.isPurePlaylist) {
+        $("btnGo").textContent = wt("go_pl");
+        $("plActionRow").style.display = "flex";
+        $("btnPlFull").style.display = "none";
+      } else if (info.hasUserPlaylist && info.videoId) {
+        $("btnGo").textContent = wt("go_single_in_pl");
+        $("plActionRow").style.display = "flex";
+        $("btnPlFull").style.display = "inline-flex";
+      } else {
+        $("btnGo").textContent = wt("go");
+        $("plActionRow").style.display = "none";
+      }
+      if (curPlaylist) renderPlaylistPicker();
+    }
 
     function applyWebLang() {
       $("btnLang").textContent = wt("lang_btn");
       document.querySelectorAll("[data-w]").forEach((el) => { el.textContent = wt(el.getAttribute("data-w")); });
+      updateUrlModeUI(false);
       if (curState) showState(curState);
     }
     $("btnLang").onclick = () => {
@@ -224,14 +328,20 @@
         const rawShared = q.get("url");
         const mUrl = rawShared.match(/https?:\/\/[^\s<>"']+/);
         $("url").value = mUrl ? mUrl[0] : rawShared.trim();
+        updateUrlModeUI(true);
         if (q.get("auto") === "1") setTimeout(() => $("btnGo").click(), 150);
       }
     })();
 
+    $("url").addEventListener("input", () => updateUrlModeUI(true));
+
     $("btnPaste").onclick = async () => {
       try {
         const txt = await navigator.clipboard.readText();
-        if (txt) $("url").value = txt.trim();
+        if (txt) {
+          $("url").value = txt.trim();
+          updateUrlModeUI(true);
+        }
       } catch { $("url").focus(); }
     };
 
@@ -248,51 +358,169 @@
     };
     $("btnOpen").onclick = () => api("/api/open-folder", "POST", { path: curState?.actual_output_dir || $("outDir").value });
 
-    $("btnGo").onclick = async () => {
+    async function startOneClickJob(extraBody = {}) {
       const url = $("url").value.trim();
       if (!url) return;
       $("btnGo").disabled = true;
+      $("btnPlFull").disabled = true;
+      $("btnPlDownloadSel").disabled = true;
       $("progBox").style.display = "block";
       $("barFill").style.width = "5%";
       $("msg").textContent = "...";
       const r = await api("/api/one-click", "POST", {
-        url, output_dir: $("outDir").value || undefined, quality: $("quality").value, split_mode: $("splitMode").value
+        url,
+        output_dir: $("outDir").value || undefined,
+        quality: $("quality").value,
+        split_mode: $("splitMode").value,
+        ...extraBody,
       });
       if (!r.ok) {
         $("btnGo").disabled = false;
+        $("btnPlFull").disabled = false;
+        $("btnPlDownloadSel").disabled = false;
         return ($("msg").textContent = "❌ " + r.error);
       }
-      const timer = setInterval(async () => {
+      if (pollTimer) clearInterval(pollTimer);
+      pollTimer = setInterval(async () => {
         const jr = await api("/api/jobs/" + r.job_id);
         if (!jr.ok) return;
         $("barFill").style.width = Math.max(5, jr.job.progress) + "%";
         $("msg").textContent = jr.job.message;
         if (jr.job.status === "done") {
-          clearInterval(timer);
+          clearInterval(pollTimer);
           $("btnGo").disabled = false;
+          $("btnPlFull").disabled = false;
+          $("btnPlDownloadSel").disabled = false;
           showState(jr.job.result);
         } else if (jr.job.status === "error") {
-          clearInterval(timer);
+          clearInterval(pollTimer);
           $("btnGo").disabled = false;
+          $("btnPlFull").disabled = false;
+          $("btnPlDownloadSel").disabled = false;
+          $("msg").textContent = "❌ " + (jr.job.error || jr.job.message);
         }
       }, 750);
+    }
+
+    $("btnGo").onclick = () => {
+      const info = parseUrlKind($("url").value);
+      startOneClickJob(info.isPurePlaylist ? { playlist_mode: true } : {});
+    };
+
+    $("btnPlFull").onclick = () => startOneClickJob({ playlist_mode: true });
+
+    function updatePlSelButton() {
+      if (!curPlaylist) return;
+      const selCount = curPlaylist.items.filter((it) => it.available && it.selected !== false).length;
+      $("btnPlDownloadSel").textContent = wt("pl_dl_sel").replace("{n}", selCount);
+      $("btnPlDownloadSel").disabled = selCount === 0;
+    }
+
+    function renderPlaylistPicker() {
+      if (!curPlaylist) return;
+      $("plPickerBox").style.display = "block";
+      $("plHeadTitle").textContent = "📚 " + (curPlaylist.title || "Playlist");
+      let metaTxt = wt("pl_meta").replace("{n}", curPlaylist.available_count || 0);
+      if (curPlaylist.unavailable_count > 0) metaTxt += wt("pl_unavail_note").replace("{u}", curPlaylist.unavailable_count);
+      if (curPlaylist.truncated) metaTxt += wt("pl_trunc_note").replace("{m}", curPlaylist.max_items || 100);
+      $("plSubMeta").textContent = metaTxt;
+
+      const listEl = $("plList");
+      listEl.innerHTML = "";
+      curPlaylist.items.forEach((it) => {
+        const row = document.createElement("label");
+        row.className = "pl-row" + (it.available ? "" : " unavail");
+        row.style.marginBottom = "0";
+        row.style.color = "var(--text)";
+        const chk = document.createElement("input");
+        chk.type = "checkbox";
+        chk.disabled = !it.available;
+        chk.checked = Boolean(it.available && it.selected !== false);
+        chk.onchange = () => {
+          it.selected = chk.checked;
+          updatePlSelButton();
+        };
+        const num = document.createElement("span");
+        num.className = "pl-num";
+        num.textContent = "#" + String(it.index).padStart(2, "0");
+        const title = document.createElement("span");
+        title.className = "pl-title";
+        const disp = it.available
+          ? (it.artist ? `${it.artist} - ${it.title}` : it.title)
+          : `${wt("pl_unavail_tag")} ${it.raw_title || ""}`;
+        title.textContent = disp;
+        title.title = disp;
+        const dur = document.createElement("span");
+        dur.className = "pl-dur";
+        dur.textContent = it.duration > 0 ? fmt(it.duration).replace(/\.\d$/, "") : "";
+
+        row.appendChild(chk);
+        row.appendChild(num);
+        row.appendChild(title);
+        row.appendChild(dur);
+        listEl.appendChild(row);
+      });
+      updatePlSelButton();
+    }
+
+    $("btnPlPreview").onclick = async () => {
+      const url = $("url").value.trim();
+      if (!url) return;
+      const origTxt = $("btnPlPreview").textContent;
+      $("btnPlPreview").disabled = true;
+      $("btnPlPreview").textContent = wt("pl_loading");
+      const r = await api("/api/playlist?url=" + encodeURIComponent(url));
+      $("btnPlPreview").disabled = false;
+      $("btnPlPreview").textContent = origTxt;
+      if (!r.ok) {
+        $("progBox").style.display = "block";
+        $("msg").textContent = "❌ " + r.error;
+        return;
+      }
+      curPlaylist = r.playlist;
+      curPlaylist.items.forEach((it) => { it.selected = Boolean(it.available); });
+      renderPlaylistPicker();
+    };
+
+    $("btnPlToggleAll").onclick = () => {
+      if (!curPlaylist) return;
+      const availItems = curPlaylist.items.filter((it) => it.available);
+      const allOn = availItems.every((it) => it.selected !== false);
+      availItems.forEach((it) => { it.selected = !allOn; });
+      renderPlaylistPicker();
+    };
+
+    $("btnPlDownloadSel").onclick = () => {
+      if (!curPlaylist) return;
+      const ids = curPlaylist.items.filter((it) => it.available && it.selected !== false).map((it) => it.video_id);
+      if (!ids.length) return;
+      startOneClickJob({ playlist_mode: true, selected_video_ids: ids });
     };
 
     function showState(st) {
       curState = st;
       $("resultCard").style.display = "block";
-      $("editorCard").style.display = "block";
+      const isPl = Boolean(st.is_playlist);
+      $("editorCard").style.display = isPl ? "none" : "block";
 
       const files = st.exported_files || [];
-      $("resTitle").textContent = wt("done_n").replace("{n}", files.length);
+      if (isPl) {
+        $("resTitle").textContent = wt("done_pl").replace("{t}", st.playlist_title || "Playlist").replace("{n}", files.length);
+      } else {
+        $("resTitle").textContent = wt("done_n").replace("{n}", files.length);
+      }
       const dlList = $("dlList");
       dlList.innerHTML = "";
       const cacheBust = Date.now();
 
       files.forEach((fullPath, idx) => {
         const fname = fullPath.split(/[\\/]/).pop();
-        const streamUrl = `/api/track-file/${encodeURIComponent(st.video_id)}/${idx}?t=${cacheBust}`;
-        const dlUrl = `/api/track-file/${encodeURIComponent(st.video_id)}/${idx}?dl=1&t=${cacheBust}`;
+        const streamUrl = isPl
+          ? `/api/job-file/${encodeURIComponent(st.job_id)}/${idx}?t=${cacheBust}`
+          : `/api/track-file/${encodeURIComponent(st.video_id)}/${idx}?t=${cacheBust}`;
+        const dlUrl = isPl
+          ? `/api/job-file/${encodeURIComponent(st.job_id)}/${idx}?dl=1&t=${cacheBust}`
+          : `/api/track-file/${encodeURIComponent(st.video_id)}/${idx}?dl=1&t=${cacheBust}`;
         const item = document.createElement("div");
         item.className = "dl-item";
         item.innerHTML = `
@@ -304,6 +532,8 @@
         `;
         dlList.appendChild(item);
       });
+
+      if (isPl) return;
 
       const cv = $("tlCanvas"), c = cv.getContext("2d");
       c.fillStyle = "#0b1220"; c.fillRect(0,0,cv.width,cv.height);
@@ -379,7 +609,13 @@
       if (r.ok) { showState(r.state); $("msg").textContent = "✅ " + r.message; }
     };
 
-    $("btnZip").onclick = () => curState && window.open("/api/download-zip/" + curState.video_id, "_blank");
+    $("btnZip").onclick = () => {
+      if (!curState) return;
+      const zipUrl = curState.is_playlist
+        ? "/api/download-job-zip/" + encodeURIComponent(curState.job_id)
+        : "/api/download-zip/" + encodeURIComponent(curState.video_id);
+      window.open(zipUrl, "_blank");
+    };
     $("btnClearCache").onclick = async () => {
       if (!confirm(wt("confirm_clear"))) return;
       const r = await api("/api/clear-cache", "POST", {});

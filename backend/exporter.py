@@ -132,6 +132,9 @@ def _export_single_track(
     return out_mp3
 
 
+export_single_track = _export_single_track
+
+
 def export_tracks(
     source_audio: Path,
     output_dir: Path,

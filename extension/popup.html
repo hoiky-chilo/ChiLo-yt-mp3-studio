@@ -20,8 +20,8 @@
   </div>
 
   <div class="card">
-    <label for="urlInput" data-i18n="url_label">YouTube 影片網址（自動讀取當前分頁）</label>
-    <input type="text" id="urlInput" placeholder="https://www.youtube.com/watch?v=...">
+    <label for="urlInput" data-i18n="url_label">YouTube 影片或歌單網址（自動讀取當前分頁）</label>
+    <input type="text" id="urlInput" placeholder="https://www.youtube.com/watch?v=... 或 /playlist?list=...">
     <div id="tabTitle" class="muted" style="margin-top:4px;"></div>
   </div>
 
@@ -56,6 +56,21 @@
   </div>
 
   <button id="btnOneClick" class="btn btn-primary btn-block" data-i18n="one_click_btn">🎵 一鍵直出 MP3</button>
+
+  <div id="plActionRow" class="row" style="display:none; margin-top:6px;">
+    <button id="btnPlFull" class="btn btn-blue" style="flex:1; display:none;" data-i18n="pl_full_btn">📚 一鍵下載成個歌單</button>
+    <button id="btnPlPreview" class="btn" style="flex:1;" data-i18n="pl_prev_btn">🔍 預覽歌單／揀歌</button>
+  </div>
+
+  <div id="plPickerCard" class="card" style="display:none; margin-top:8px; margin-bottom:0;">
+    <div class="card-title" style="margin-bottom:3px;">
+      <span id="plHeadTitle" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:240px;">📚 Playlist</span>
+      <button id="btnPlToggleAll" class="btn btn-xs" data-i18n="pl_toggle">全選 / 反選</button>
+    </div>
+    <div id="plSubMeta" class="muted"></div>
+    <div id="plList" class="pl-list"></div>
+    <button id="btnPlDownloadSel" class="btn btn-primary btn-block"></button>
+  </div>
 
   <div id="progressWrap" class="progress-wrap card" style="margin-top:8px; margin-bottom:0;">
     <div class="progress-bar-bg">

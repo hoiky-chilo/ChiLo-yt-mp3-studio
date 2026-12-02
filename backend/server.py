@@ -33,16 +33,24 @@ from .config import (
     DEFAULT_HOST,
     DEFAULT_PORT,
     MAX_CACHED_VIDEOS,
+    MAX_PLAYLIST_ITEMS,
     WEB_DIR,
     is_forbidden_path,
     load_settings,
     save_settings,
 )
-from .exporter import export_tracks, prepare_square_cover, sanitize_filename
+from .exporter import export_single_track, export_tracks, prepare_square_cover, sanitize_filename
 from .metadata import (
+    canonical_playlist_url,
     canonical_yt_url,
+    clean_channel_name,
+    clean_playlist_title,
+    clean_track_title,
     extract_metadata_and_initial_chapters,
+    extract_playlist_id,
     extract_video_id,
+    is_pure_playlist_url,
+    is_radio_mix_playlist,
     parse_timestamps_from_text,
 )
 from .ocr_cards import carry_over_ocr_info, cleanup_orphan_ocr_temp, save_stream_cache, scan_segments_screen_cards
@@ -55,6 +63,7 @@ from .segmenter import (
 
 JOBS: dict[str, dict[str, Any]] = {}
 VIDEO_ACTIVE_JOB: dict[str, str] = {}
+PLAYLIST_ACTIVE_JOB: dict[str, str] = {}
 
 
 @web.middleware
@@ -124,6 +133,11 @@ def _prune_old_caches() -> None:
     kept: list[Path] = []
     for d in dirs:
         try:
+            # Never touch active scratch directories (_ocr_tmp_*, _pl_tmp_*) unless stale > 2h
+            if d.name.startswith("_"):
+                if d.name.startswith("_pl_tmp_") and now - d.stat().st_mtime > 7200.0:
+                    shutil.rmtree(d, ignore_errors=True)
+                continue
             if now - d.stat().st_mtime > max_age_sec:
                 shutil.rmtree(d, ignore_errors=True)
             else:
@@ -398,7 +412,7 @@ async def handle_status(request: web.Request) -> web.Response:
     return web.json_response({
         "ok": True,
         "service": "yt-mp3-studio",
-        "version": "1.1.0",
+        "version": "1.3.0",
         "settings": settings,
         "cached_videos": cached_list,
         "cache_size_mb": _calc_cache_size_mb(),
@@ -502,6 +516,43 @@ async def handle_one_click(request: web.Request) -> web.Response:
         except ValueError as ve:
             return web.json_response({"ok": False, "error": str(ve)}, status=400)
 
+    # 1A rule: pure playlist URLs always run playlist mode; watch?v=...&list=... only runs playlist mode when explicitly requested
+    playlist_mode = bool(body.get("playlist_mode")) or is_pure_playlist_url(url)
+    if playlist_mode:
+        pid = extract_playlist_id(url)
+        if not pid:
+            return web.json_response({"ok": False, "error": "搵唔到有效嘅 YouTube 歌單 ID (list=...)"}, status=400)
+        if pid in ("WL", "LL", "LM"):
+            return web.json_response({"ok": False, "error": "無法讀取私人系統歌單（Watch Later / Liked Videos 需要登入權限），請改用公開或『不公開』歌單網址"}, status=400)
+        if is_radio_mix_playlist(pid):
+            return web.json_response({"ok": False, "error": "YouTube 自動混合電台 (Mix / RD...) 無固定曲目上限，請改用一般歌單或專輯網址"}, status=400)
+
+        # Reuse active full-playlist job if identical playlist is already downloading
+        existing_jid = PLAYLIST_ACTIVE_JOB.get(pid)
+        if (
+            existing_jid
+            and existing_jid in JOBS
+            and JOBS[existing_jid]["status"] == "running"
+            and body.get("selected_video_ids") is None
+        ):
+            return web.json_response({"ok": True, "job_id": existing_jid, "playlist_id": pid, "is_playlist": True})
+
+        job_id = uuid.uuid4().hex[:12]
+        JOBS[job_id] = {
+            "job_id": job_id,
+            "playlist_id": pid,
+            "is_playlist": True,
+            "url": url,
+            "status": "running",
+            "stage": "playlist_meta",
+            "progress": 1.0,
+            "message": "正在讀取 YouTube 歌單曲目清單...",
+            "created_at": time.time(),
+        }
+        PLAYLIST_ACTIVE_JOB[pid] = job_id
+        asyncio.get_running_loop().run_in_executor(None, _run_playlist_pipeline, job_id, body)
+        return web.json_response({"ok": True, "job_id": job_id, "playlist_id": pid, "is_playlist": True})
+
     job_id = uuid.uuid4().hex[:12]
     vid_hint = extract_video_id(url)
     JOBS[job_id] = {
@@ -519,6 +570,427 @@ async def handle_one_click(request: web.Request) -> web.Response:
 
     asyncio.get_running_loop().run_in_executor(None, _run_one_click_pipeline, job_id, body)
     return web.json_response({"ok": True, "job_id": job_id, "video_id": vid_hint})
+
+
+def _is_flat_entry_available(entry: dict[str, Any] | None, vid: str | None) -> bool:
+    if not entry or not vid:
+        return False
+    raw_t = str(entry.get("title") or "").strip()
+    low_t = raw_t.lower()
+    if low_t in ("[private video]", "[deleted video]", "[unavailable video]", "private video", "deleted video"):
+        return False
+    if raw_t in ("[私人影片]", "[已刪除的影片]", "[無法播放的影片]"):
+        return False
+    avail = str(entry.get("availability") or "").lower()
+    if avail in ("private", "needs_auth", "subscriber_only", "premium_only", "unavailable"):
+        return False
+    if entry.get("live_status") == "is_upcoming":
+        return False
+    return True
+
+
+def _inspect_playlist_sync(
+    url: str,
+    clean_titles: bool = True,
+    max_items: int = MAX_PLAYLIST_ITEMS,
+) -> dict[str, Any]:
+    pid = extract_playlist_id(url)
+    if not pid:
+        raise ValueError("搵唔到有效嘅 YouTube 歌單 ID (list=...)")
+    if pid in ("WL", "LL", "LM"):
+        raise ValueError("無法讀取私人系統歌單（Watch Later / Liked Videos 需要登入權限），請改用公開或『不公開』歌單網址")
+    if is_radio_mix_playlist(pid):
+        raise ValueError("YouTube 自動混合電台 (Mix / RD...) 無固定曲目上限，請改用一般歌單或專輯網址")
+
+    cap = min(200, max(1, int(max_items or MAX_PLAYLIST_ITEMS)))
+    ydl_opts: dict[str, Any] = {
+        **base_ydl_opts(allow_playlist=True),
+        "extract_flat": "in_playlist",
+        "skip_download": True,
+        "ignoreerrors": True,
+        "playlistend": cap,
+    }
+    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        info = ydl.extract_info(canonical_playlist_url(pid), download=False)
+
+    if not info:
+        raise ValueError("無法讀取此歌單（可能係私人歌單或網址無效）")
+
+    raw_pl_title = str(info.get("title") or f"Playlist {pid}").strip()
+    pl_title = clean_playlist_title(raw_pl_title)
+    pl_channel = clean_channel_name(str(info.get("uploader") or info.get("channel") or ""))
+    is_ytm_album = bool(re.match(r"^Album\s*[-–—:]", raw_pl_title, flags=re.IGNORECASE)) or pid.startswith("OLAK")
+
+    raw_entries = list(info.get("entries") or [])
+    items: list[dict[str, Any]] = []
+    avail_count = 0
+    unavail_count = 0
+
+    for idx, entry in enumerate(raw_entries, start=1):
+        if not isinstance(entry, dict):
+            unavail_count += 1
+            continue
+        vid = extract_video_id(str(entry.get("id") or entry.get("url") or ""))
+        avail = _is_flat_entry_available(entry, vid)
+        if not avail:
+            unavail_count += 1
+        else:
+            avail_count += 1
+
+        raw_t = str(entry.get("title") or f"Track {idx:02d}").strip()
+        ch = clean_channel_name(str(entry.get("channel") or entry.get("uploader") or pl_channel or ""))
+        if avail and clean_titles:
+            clean_t, det_artist = clean_track_title(raw_t, ch)
+        else:
+            clean_t, det_artist = raw_t, ch
+
+        thumbs = entry.get("thumbnails")
+        thumb = entry.get("thumbnail") or (
+            thumbs[-1].get("url") if isinstance(thumbs, list) and thumbs and isinstance(thumbs[-1], dict) else ""
+        )
+        if not thumb and vid:
+            thumb = f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
+
+        items.append({
+            "index": idx,
+            "video_id": vid or "",
+            "url": canonical_yt_url(vid) if vid else "",
+            "raw_title": raw_t,
+            "title": clean_t,
+            "artist": det_artist,
+            "duration": round(float(entry.get("duration") or 0.0), 1),
+            "thumbnail": thumb,
+            "available": avail,
+        })
+
+    reported_total = int(info.get("playlist_count") or len(raw_entries))
+    return {
+        "playlist_id": pid,
+        "url": canonical_playlist_url(pid),
+        "raw_title": raw_pl_title,
+        "title": pl_title,
+        "channel": pl_channel,
+        "is_album": is_ytm_album,
+        "available_count": avail_count,
+        "unavailable_count": unavail_count,
+        "playlist_count": reported_total,
+        "max_items": cap,
+        "truncated": reported_total > cap,
+        "items": items,
+    }
+
+
+def _scan_existing_playlist_mp3s(target_dir: Path) -> dict[str, Path]:
+    """Map YouTube video_id -> existing MP3 Path inside target_dir by reading ID3v2 comment header."""
+    found: dict[str, Path] = {}
+    if not target_dir.exists():
+        return found
+    for mp3 in target_dir.glob("*.mp3"):
+        try:
+            if mp3.stat().st_size < 8192:
+                continue
+            with mp3.open("rb") as fh:
+                head = fh.read(32768)
+            for m in re.findall(rb"watch\?v=([A-Za-z0-9_-]{11})", head):
+                found[m.decode("ascii")] = mp3
+            u16_txt = head.decode("utf-16-le", errors="ignore")
+            for m_u in re.findall(r"watch\?v=([A-Za-z0-9_-]{11})", u16_txt):
+                found[m_u] = mp3
+        except Exception:
+            continue
+    return found
+
+
+def _run_playlist_pipeline(job_id: str, payload: dict[str, Any]) -> None:
+    job = JOBS[job_id]
+    settings = load_settings()
+
+    url = str(payload.get("url") or "").strip()
+    quality = str(payload.get("quality") or settings.get("quality", "320k"))
+    base_output_dir = str(payload.get("output_dir") or settings.get("output_dir"))
+    clean_titles = bool(payload.get("clean_titles", settings.get("clean_titles", True)))
+    skip_existing = bool(payload.get("skip_existing", True))
+    max_items = min(200, max(1, int(payload.get("max_items") or MAX_PLAYLIST_ITEMS)))
+
+    raw_selected = payload.get("selected_video_ids")
+    selected_ids: set[str] | None = None
+    if isinstance(raw_selected, list):
+        selected_ids = {str(v).strip() for v in raw_selected if str(v).strip()}
+        if not selected_ids:
+            job["status"] = "error"
+            job["stage"] = "error"
+            job["message"] = "最少要勾選一首歌曲先可以下載"
+            job["error"] = job["message"]
+            return
+
+    def update(stage: str, pct: float, msg: str) -> None:
+        job["stage"] = stage
+        job["progress"] = round(float(pct), 1)
+        job["message"] = msg
+
+    try:
+        blocked, reason = is_forbidden_path(base_output_dir)
+        if blocked:
+            raise ValueError(reason)
+
+        update("playlist_meta", 2.0, "正在讀取 YouTube 歌單曲目清單...")
+        pl_info = _inspect_playlist_sync(url, clean_titles=clean_titles, max_items=max_items)
+        pid = pl_info["playlist_id"]
+        pl_title = pl_info["title"]
+        pl_channel = pl_info["channel"]
+        job["playlist_id"] = pid
+        job["playlist_title"] = pl_title
+        PLAYLIST_ACTIVE_JOB[pid] = job_id
+
+        target_items = [
+            it for it in pl_info["items"]
+            if it.get("available") and it.get("video_id")
+            and (selected_ids is None or it["video_id"] in selected_ids)
+        ]
+        total_tracks = len(target_items)
+        if total_tracks == 0:
+            raise ValueError("歌單入面搵唔到可下載嘅公開單曲")
+
+        job["playlist_total"] = total_tracks
+        job["playlist_done"] = 0
+
+        target_dir = Path(base_output_dir).expanduser().resolve() / sanitize_filename(pl_title, max_len=80)
+        target_dir.mkdir(parents=True, exist_ok=True)
+
+        # Decide Album Artist: single artist if uniform or YTM album, otherwise Various Artists
+        distinct_artists = {it.get("artist", "").strip() for it in target_items if it.get("artist", "").strip()}
+        if len(distinct_artists) == 1:
+            album_artist = next(iter(distinct_artists))
+        elif pl_info.get("is_album") and pl_channel:
+            album_artist = pl_channel
+        else:
+            album_artist = pl_channel or "Various Artists"
+
+        existing_by_vid = _scan_existing_playlist_mp3s(target_dir) if skip_existing else {}
+        pad_w = max(2, len(str(total_tracks)))
+        used_names: set[str] = {p.stem.lower() for p in existing_by_vid.values()}
+
+        exported_files: list[str] = []
+        newly_exported_count = 0
+        skipped_existing_count = 0
+        failed_items: list[dict[str, Any]] = []
+        bot_blocked = False
+
+        for seq_idx, item in enumerate(target_items, start=1):
+            vid = item["video_id"]
+            flat_title = str(item.get("title") or f"Track {seq_idx:02d}").strip()
+            flat_artist = str(item.get("artist") or pl_channel or "").strip()
+            flat_name_body = f"{flat_artist} - {flat_title}" if flat_artist else flat_title
+            pred_stem = sanitize_filename(f"{seq_idx:0{pad_w}d}. {flat_name_body}")
+            pred_mp3 = target_dir / f"{pred_stem}.mp3"
+
+            # 1. Fast skip if already downloaded in target playlist folder
+            if skip_existing:
+                existing_mp3 = existing_by_vid.get(vid) or (
+                    pred_mp3 if pred_mp3.exists() and pred_mp3.stat().st_size > 8192 else None
+                )
+                if existing_mp3 is not None and existing_mp3.exists():
+                    exported_files.append(str(existing_mp3))
+                    skipped_existing_count += 1
+                    job["playlist_done"] = seq_idx
+                    update(
+                        "playlist_downloading",
+                        seq_idx / total_tracks * 100.0,
+                        f"[{seq_idx}/{total_tracks}] 已存在，自動跳過：{existing_mp3.name}",
+                    )
+                    continue
+
+            tmp_dir: Path | None = None
+            did_network_dl = False
+            try:
+                # 2. Reuse existing single-video cache if already present, else use ephemeral scratch folder (0 KB cache bloat)
+                existing_vdir = _video_cache_dir(vid)
+                cached_audio = _find_cached_audio(existing_vdir)
+                cached_info_file = existing_vdir / "info.json"
+
+                if cached_audio and cached_info_file.exists():
+                    info = json.loads(cached_info_file.read_text(encoding="utf-8"))
+                    audio_path = cached_audio
+                    work_dir = existing_vdir
+                else:
+                    tmp_dir = CACHE_DIR / f"_pl_tmp_{job_id}_{vid}"
+                    tmp_dir.mkdir(parents=True, exist_ok=True)
+                    work_dir = tmp_dir
+
+                    def make_hook(idx_now: int, label_now: str):
+                        def _hook(d: dict[str, Any]) -> None:
+                            if d.get("status") == "downloading":
+                                tot_b = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+                                dl_b = d.get("downloaded_bytes") or 0
+                                sub_p = (dl_b / tot_b * 100.0) if tot_b > 0 else 30.0
+                                overall = ((idx_now - 1) + sub_p * 0.82 / 100.0) / total_tracks * 100.0
+                                update("playlist_downloading", overall, f"[{idx_now}/{total_tracks}] 下載中：{label_now} ({sub_p:.0f}%)")
+                        return _hook
+
+                    update(
+                        "playlist_downloading",
+                        ((seq_idx - 1) + 0.05) / total_tracks * 100.0,
+                        f"[{seq_idx}/{total_tracks}] 讀取並下載單曲：{flat_title}...",
+                    )
+                    ydl_opts: dict[str, Any] = {
+                        **base_ydl_opts(allow_playlist=False),
+                        "format": "bestaudio/best",
+                        "noprogress": True,
+                        "outtmpl": str(tmp_dir / "source.%(ext)s"),
+                        "progress_hooks": [make_hook(seq_idx, flat_title)],
+                    }
+                    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                        info = ydl.extract_info(canonical_yt_url(vid), download=True)
+                    did_network_dl = True
+
+                    audio_path = _find_cached_audio(tmp_dir)
+                    if not audio_path:
+                        raise RuntimeError("搵唔到下載後嘅音軌檔案")
+
+                meta = extract_metadata_and_initial_chapters(info or {}, clean_titles=clean_titles)
+                tr_title = str(meta.get("title") or flat_title).strip()
+                tr_artist = str(meta.get("artist") or flat_artist).strip()
+                tr_year = str(meta.get("year") or "")
+                cover_jpg = prepare_square_cover(
+                    meta.get("thumbnail") or item.get("thumbnail"),
+                    work_dir / "cover.jpg",
+                )
+
+                name_body = f"{tr_artist} - {tr_title}" if tr_artist else tr_title
+                base_stem = sanitize_filename(f"{seq_idx:0{pad_w}d}. {name_body}")
+                stem = base_stem
+                dup_n = 2
+                while stem.lower() in used_names:
+                    stem = f"{base_stem} ({dup_n})"
+                    dup_n += 1
+                used_names.add(stem.lower())
+
+                out_mp3 = target_dir / f"{stem}.mp3"
+                tags = {
+                    "title": tr_title,
+                    "artist": tr_artist,
+                    "album": pl_title,
+                    "album_artist": album_artist,
+                    "date": tr_year,
+                    "track": f"{seq_idx}/{total_tracks}",
+                    "comment": canonical_yt_url(vid),
+                }
+
+                update(
+                    "playlist_exporting",
+                    ((seq_idx - 1) + 0.90) / total_tracks * 100.0,
+                    f"[{seq_idx}/{total_tracks}] 轉檔 MP3 ({quality})：{tr_title}",
+                )
+                export_single_track(
+                    source_audio=audio_path,
+                    out_mp3=out_mp3,
+                    start_sec=None,
+                    end_sec=None,
+                    total_duration=float(meta.get("duration") or item.get("duration") or 0.0),
+                    quality=quality,
+                    tags=tags,
+                    cover_jpg=cover_jpg,
+                    fade_edges=False,
+                )
+                exported_files.append(str(out_mp3))
+                newly_exported_count += 1
+                job["playlist_done"] = seq_idx
+            except Exception as tr_exc:
+                err_txt = str(tr_exc)
+                failed_items.append({
+                    "index": seq_idx,
+                    "video_id": vid,
+                    "title": flat_title,
+                    "error": err_txt,
+                })
+                low_err = err_txt.lower()
+                if "not a bot" in low_err or "sign in to confirm" in low_err:
+                    bot_blocked = True
+                    break
+            finally:
+                if tmp_dir is not None and tmp_dir.exists():
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
+
+            # Gentle breather between YouTube network fetches to avoid bot-check rate limits
+            if did_network_dl and seq_idx < total_tracks:
+                time.sleep(1.2)
+
+        if not exported_files:
+            first_err = failed_items[0]["error"] if failed_items else "歌單內所有單曲均下載失敗"
+            raise RuntimeError(first_err)
+
+        detail_parts: list[str] = []
+        if skipped_existing_count > 0:
+            detail_parts.append(f"新轉 {newly_exported_count} 首、跳過已有 {skipped_existing_count} 首")
+        if failed_items:
+            detail_parts.append(f"略過失敗 {len(failed_items)} 首")
+        if pl_info.get("unavailable_count"):
+            detail_parts.append(f"原單私人/已刪 {pl_info['unavailable_count']} 首")
+        if bot_blocked:
+            detail_parts.append("⚠️ 遇 YouTube 驗證已安全停手")
+        detail_str = f"（{'；'.join(detail_parts)}）" if detail_parts else ""
+
+        result_state = {
+            "is_playlist": True,
+            "job_id": job_id,
+            "playlist_id": pid,
+            "playlist_title": pl_title,
+            "meta": {
+                "title": pl_title,
+                "artist": album_artist,
+                "album": pl_title,
+            },
+            "used_strategy": "playlist_single",
+            "quality": quality,
+            "base_output_dir": base_output_dir,
+            "actual_output_dir": str(target_dir),
+            "exported_files": exported_files,
+            "newly_exported_count": newly_exported_count,
+            "skipped_existing_count": skipped_existing_count,
+            "failed_items": failed_items,
+            "truncated": bool(pl_info.get("truncated")),
+        }
+
+        job["status"] = "done"
+        job["stage"] = "done"
+        job["progress"] = 100.0
+        job["message"] = f"歌單完成！共 {len(exported_files)} 首 MP3{detail_str} ➡️ {target_dir}"
+        job["result"] = result_state
+    except Exception as exc:
+        job["status"] = "error"
+        job["stage"] = "error"
+        job["message"] = str(exc)
+        job["error"] = str(exc)
+
+
+async def handle_playlist_inspect(request: web.Request) -> web.Response:
+    url = (request.query.get("url") or "").strip()
+    if not url and request.method == "POST":
+        body = await request.json()
+        url = str(body.get("url") or "").strip()
+    if not url:
+        return web.json_response({"ok": False, "error": "請提供 YouTube 歌單網址"}, status=400)
+
+    pid = extract_playlist_id(url)
+    active_job = None
+    if pid:
+        ajid = PLAYLIST_ACTIVE_JOB.get(pid)
+        if ajid and ajid in JOBS and JOBS[ajid]["status"] == "running":
+            active_job = JOBS[ajid]
+
+    if request.query.get("active_only") == "1":
+        return web.json_response({"ok": True, "playlist_id": pid, "active_job": active_job})
+
+    try:
+        info = await asyncio.to_thread(
+            _inspect_playlist_sync,
+            url,
+            load_settings().get("clean_titles", True),
+            MAX_PLAYLIST_ITEMS,
+        )
+        return web.json_response({"ok": True, "playlist": info, "active_job": active_job})
+    except Exception as exc:
+        return web.json_response({"ok": False, "error": str(exc)}, status=400)
 
 
 async def handle_job_status(request: web.Request) -> web.Response:
@@ -855,6 +1327,59 @@ async def handle_track_file(request: web.Request) -> web.Response:
     return web.FileResponse(path=p, headers=headers)
 
 
+async def handle_job_file(request: web.Request) -> web.Response:
+    job_id = request.match_info["job_id"]
+    idx = int(request.match_info["idx"])
+    job = JOBS.get(job_id)
+    files = ((job or {}).get("result") or {}).get("exported_files") or []
+    if idx < 0 or idx >= len(files):
+        return web.json_response({"ok": False, "error": "搵唔到指定曲目"}, status=404)
+    p = Path(files[idx])
+    if not p.exists():
+        return web.json_response({"ok": False, "error": "MP3 檔案已被移走"}, status=404)
+
+    headers = {}
+    if request.query.get("dl") == "1":
+        from urllib.parse import quote
+        encoded = quote(p.name)
+        headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{encoded}"
+    return web.FileResponse(path=p, headers=headers)
+
+
+async def handle_download_job_zip(request: web.Request) -> web.Response:
+    from urllib.parse import quote
+
+    job_id = request.match_info["job_id"]
+    job = JOBS.get(job_id)
+    res = (job or {}).get("result") or {}
+    files = res.get("exported_files") or []
+    existing_mp3s = [Path(p) for p in files if Path(p).exists()]
+    if not existing_mp3s:
+        return web.json_response({"ok": False, "error": "搵唔到已輸出嘅 MP3 檔案"}, status=404)
+
+    if len(existing_mp3s) == 1:
+        single = existing_mp3s[0]
+        encoded = quote(single.name)
+        return web.FileResponse(
+            path=single,
+            headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded}"},
+        )
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+        for mp3 in existing_mp3s:
+            zf.write(mp3, arcname=mp3.name)
+    buf.seek(0)
+    title = res.get("playlist_title") or (res.get("meta") or {}).get("album") or job_id
+    zip_name = sanitize_filename(str(title)) + ".zip"
+    encoded_zip = quote(zip_name)
+    return web.Response(
+        body=buf.read(),
+        content_type="application/zip",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded_zip}"},
+    )
+
+
 async def handle_song_memory_stats(request: web.Request) -> web.Response:
     from . import song_memory
 
@@ -906,7 +1431,11 @@ def create_app() -> web.Application:
     app.router.add_post("/api/pick-folder", handle_pick_folder)
     app.router.add_post("/api/open-folder", handle_open_folder)
     app.router.add_post("/api/one-click", handle_one_click)
+    app.router.add_get("/api/playlist", handle_playlist_inspect)
+    app.router.add_post("/api/playlist", handle_playlist_inspect)
     app.router.add_get("/api/jobs/{job_id}", handle_job_status)
+    app.router.add_get("/api/job-file/{job_id}/{idx}", handle_job_file)
+    app.router.add_get("/api/download-job-zip/{job_id}", handle_download_job_zip)
     app.router.add_get("/api/video/{video_id}", handle_video_state)
     app.router.add_get("/api/video", handle_video_state)
     app.router.add_post("/api/recompute", handle_recompute)

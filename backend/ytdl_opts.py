@@ -20,9 +20,11 @@ def _find_deno() -> str | None:
     return None
 
 
-def base_ydl_opts() -> dict[str, Any]:
+def base_ydl_opts(*, allow_playlist: bool = False) -> dict[str, Any]:
     """Shared yt-dlp options; enables every JS runtime (deno / node) found so YouTube's JS challenges can be solved."""
-    opts: dict[str, Any] = {"quiet": True, "no_warnings": True, "noplaylist": True}
+    opts: dict[str, Any] = {"quiet": True, "no_warnings": True}
+    if not allow_playlist:
+        opts["noplaylist"] = True
     runtimes: dict[str, dict[str, Any]] = {}
     deno = _find_deno()
     if deno:

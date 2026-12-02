@@ -47,6 +47,30 @@
   background: linear-gradient(135deg, #dc2626, #b91c1c);
 }
 
+.ytmp3-bar-playlist {
+  margin: 8px 0 6px 0;
+  flex-wrap: wrap;
+}
+
+.ytmp3-btn-playlist {
+  background: linear-gradient(135deg, #0284c7, #0369a1);
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(2, 132, 199, 0.28);
+}
+
+.ytmp3-btn-playlist:hover {
+  background: linear-gradient(135deg, #0369a1, #075985);
+}
+
+.ytmp3-btn-playlist.is-running {
+  background: linear-gradient(135deg, #0ea5e9, #0284c7);
+  cursor: wait;
+}
+
+.ytmp3-btn-playlist.is-error {
+  background: linear-gradient(135deg, #dc2626, #b91c1c);
+}
+
 .ytmp3-btn-secondary {
   background: rgba(128, 128, 128, 0.18);
   color: var(--yt-spec-text-primary, #f1f1f1);

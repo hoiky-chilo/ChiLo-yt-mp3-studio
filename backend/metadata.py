@@ -57,6 +57,63 @@ def canonical_yt_url(url_or_id: str) -> str:
     return f"https://www.youtube.com/watch?v={vid}"
 
 
+def extract_playlist_id(url: str) -> str | None:
+    url = (url or "").strip()
+    if not url:
+        return None
+    m_url = re.search(r"https?://[^\s<>\"']+", url)
+    if m_url:
+        url = m_url.group(0)
+    parsed = urlparse(url)
+    host = parsed.netloc.lower()
+    if "youtube.com" in host or "youtu.be" in host:
+        qs = parse_qs(parsed.query)
+        if "list" in qs and qs["list"]:
+            pid = qs["list"][0].strip()
+            if re.fullmatch(r"[A-Za-z0-9_-]{2,128}", pid):
+                return pid
+    return None
+
+
+def is_radio_mix_playlist(playlist_id: str | None) -> bool:
+    """Return True for infinite auto-mixes (RD...) or private account queues (WL/LL), except curated YTM playlists (RDCLAK...)."""
+    if not playlist_id:
+        return True
+    pid = playlist_id.strip()
+    if pid in ("WL", "LL", "LM"):
+        return True
+    if pid.startswith("RD") and not pid.startswith("RDCLAK"):
+        return True
+    return False
+
+
+def is_pure_playlist_url(url: str) -> bool:
+    """True when URL points to a playlist page (no individual video v= parameter)."""
+    pid = extract_playlist_id(url)
+    return bool(pid) and extract_video_id(url) is None
+
+
+def has_user_playlist(url: str) -> bool:
+    """True when URL carries a finite, shareable playlist/album list= parameter."""
+    pid = extract_playlist_id(url)
+    return bool(pid) and not is_radio_mix_playlist(pid)
+
+
+def canonical_playlist_url(url_or_id: str) -> str:
+    pid = extract_playlist_id(url_or_id)
+    if not pid and re.fullmatch(r"[A-Za-z0-9_-]{6,128}", (url_or_id or "").strip()):
+        pid = url_or_id.strip()
+    if not pid:
+        return (url_or_id or "").strip()
+    return f"https://www.youtube.com/playlist?list={pid}"
+
+
+def clean_playlist_title(raw_title: str) -> str:
+    t = (raw_title or "").strip()
+    t = re.sub(r"^Album\s*[-–—:]\s*", "", t, flags=re.IGNORECASE).strip()
+    return t or "YouTube Playlist"
+
+
 def clean_channel_name(channel: str) -> str:
     if not channel:
         return "Unknown Artist"

@@ -10,6 +10,9 @@
 
 ### ✨ Key Features
 - **🎵 True 1-Click Direct MP3 on YouTube**: Adds a `[🎵 1-Click MP3]` button right below every YouTube video. Select your preferred bitrate (`320 kbps`, `V0 VBR`, `256k`, `192k`, `128k`) and target local folder once — future clicks export straight to your folder.
+- **📚 1-Click Playlist & Album Batch Download**:
+  - Adds **`[📚 1-Click Playlist MP3]`** directly on YouTube / YouTube Music playlist pages (`/playlist?list=...`), and **`[📚 Download Playlist]`** next to single-video buttons when watching inside a real playlist (ignoring endless `RD...` Radio Mixes).
+  - Exports each track as a standalone MP3 with cleaned `Artist - Title`, **Playlist Title as `Album`**, `Track i/N` numbering, and `800×800` square cover art into `<Output Folder>\<Playlist Name>\` — or preview & cherry-pick specific songs in the Extension Popup or `:8788` Web Portal (auto-skips private/deleted videos and already-downloaded tracks, with zero cache bloat).
 - **🧠 Smart Song Splitting (Skips Sermons, MC Talk, Pure Instrumental BGM & Countdowns)**:
   - Uses YouTube Chapters or description timestamps when available.
   - When a livestream or TV show has **no chapters**, a bundled 15 MB CPU audio model (`YAMNet` ONNX) automatically isolates **vocal singing performances** while skipping sermons, host interviews, short countdown snippets, and pure-instrumental interludes (e.g., offering music).
@@ -82,6 +85,9 @@ Because your PC runs the engine locally, you can optionally connect your phone s
 
 ### ✨ 核心功能
 - **🎵 YouTube 頁面一鍵直出 MP3**：直接喺 YouTube 影片標題下面加入 **`[🎵 一鍵直出 MP3]`** 掣，支援自選音質（`320 kbps`、`V0`、`256k`、`192k`、`128k`）同指定本機儲存資料夾。
+- **📚 YouTube 歌單／專輯一鍵批量下載單曲**：
+  - 喺 YouTube 及 YouTube Music 歌單頁面（`/playlist?list=...`）直接加入 **`[📚 一鍵下載歌單 MP3]`** 掣；睇緊歌單入面某條片時，原本粒掣維持只下載當前單片，旁邊額外提供 **`[📚 下載成個歌單]`**（自動排除無底洞 `RD...` 電台混合單）。
+  - 逐首順序下載並轉成獨立單曲 MP3，自動執靚歌手與歌名、將**歌單名寫入 `Album`**、編排曲目序號（`01. 歌手 - 歌名.mp3` ＋ `Track 1/N`）及鑲嵌 `800×800` 封面，統一存入 `<目標資料夾>\<歌單名>\`。Popup 同 `:8788` 網頁版亦支援 **`🔍 預覽歌單／揀歌`** 勾選指定曲目（自動略過私人／已刪片及已下載檔案，零暫存殘留）。
 - **🧠 智能分段切歌（自動跳過講道、主持講嘢、純音樂伴奏及排行榜碎歌）**：
   - 優先讀取原片 Chapters 或簡介時間軸（自動忽略聖經經文章節如 `16:25` 及 `8:00pm` 時間字眼）。
   - 遇到冇時間表嘅崇拜錄影或音樂節目，內附 15 MB 輕量聲音模型（`YAMNet` ONNX）會自動鎖定**有人聲歌唱**嘅完整歌曲，自動跳過講道、主持對話、奉獻純音樂過場同短片段。

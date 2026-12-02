@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "ChiLo YT-MP3 Studio — One-Click & Smart Song Splitter",
-  "version": "1.2.0",
-  "description": "One-click YouTube to MP3 with ID3 & cover art, AI song splitting (skips sermons/MC/countdowns), on-screen song OCR, and 1s re-cut.",
+  "name": "ChiLo YT-MP3 Studio — One-Click, Playlist & Smart Song Splitter",
+  "version": "1.3.0",
+  "description": "One-click YouTube video & playlist to MP3 with ID3 & cover art, AI song splitting (skips sermons/MC/BGM), screen OCR, and 1s re-cut.",
   "permissions": [
     "tabs",
     "storage",
